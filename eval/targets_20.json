@@ -1,0 +1,22 @@
+[
+  { "symbol": "EGFR", "expected_ensembl": "ENSG00000146648", "indication": "non-small cell lung cancer" },
+  { "symbol": "KRAS", "expected_ensembl": "ENSG00000133703", "indication": "pancreatic cancer" },
+  { "symbol": "ERBB2", "expected_ensembl": "ENSG00000141736", "indication": "breast cancer" },
+  { "symbol": "CLDN18", "expected_ensembl": "ENSG00000066405", "indication": "gastric cancer" },
+  { "symbol": "ALK", "expected_ensembl": "ENSG00000171094", "indication": "non-small cell lung cancer" },
+  { "symbol": "BRAF", "expected_ensembl": "ENSG00000157764", "indication": "melanoma" },
+  { "symbol": "MET", "expected_ensembl": "ENSG00000105976", "indication": "non-small cell lung cancer" },
+  { "symbol": "RET", "expected_ensembl": "ENSG00000165731", "indication": "thyroid carcinoma" },
+  { "symbol": "PDCD1", "expected_ensembl": "ENSG00000188389", "indication": "lung cancer" },
+  { "symbol": "CD274", "expected_ensembl": "ENSG00000120217", "indication": "solid tumor" },
+  { "symbol": "CTLA4", "expected_ensembl": "ENSG00000163599", "indication": "melanoma" },
+  { "symbol": "BRCA1", "expected_ensembl": "ENSG00000012048", "indication": "ovarian cancer" },
+  { "symbol": "PARP1", "expected_ensembl": "ENSG00000143799", "indication": "ovarian cancer" },
+  { "symbol": "CDK4", "expected_ensembl": "ENSG00000135446", "indication": "breast cancer" },
+  { "symbol": "BCL2", "expected_ensembl": "ENSG00000171791", "indication": "chronic lymphocytic leukemia" },
+  { "symbol": "BTK", "expected_ensembl": "ENSG00000010671", "indication": "mantle cell lymphoma" },
+  { "symbol": "FGFR2", "expected_ensembl": "ENSG00000066468", "indication": "cholangiocarcinoma" },
+  { "symbol": "NTRK1", "expected_ensembl": "ENSG00000198400", "indication": "solid tumor" },
+  { "symbol": "TACSTD2", "expected_ensembl": "ENSG00000184292", "indication": "triple-negative breast cancer" },
+  { "symbol": "DLL3", "expected_ensembl": "ENSG00000090932", "indication": "small cell lung cancer" }
+]

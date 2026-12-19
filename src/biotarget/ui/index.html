@@ -1,0 +1,486 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>BioTarget DeepResearch · 靶点成药性与临床格局多智能体深研台</title>
+  <style>
+    :root {
+      --navy: #0f2942;
+      --navy-2: #1a3f66;
+      --accent: #1d4ed8;
+      --bg: #f4f6fa;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --text: #1e293b;
+      --muted: #64748b;
+      --ok: #059669;
+      --ok-bg: #ecfdf5;
+      --warn: #d97706;
+      --warn-bg: #fffbeb;
+      --bad: #dc2626;
+      --bad-bg: #fef2f2;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    header {
+      background: linear-gradient(120deg, var(--navy) 0%, var(--navy-2) 100%);
+      color: #fff;
+      padding: 18px 28px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      box-shadow: 0 2px 10px rgba(15,41,66,.18);
+    }
+    header h1 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: .3px; }
+    header p { margin: 2px 0 0; font-size: 12.5px; color: #cbd5e1; }
+    .health-bar { display: flex; gap: 8px; flex-wrap: wrap; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 4px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+      background: rgba(255,255,255,.14); color: #e2e8f0; border: 1px solid rgba(255,255,255,.22);
+    }
+    .badge.ok { background: rgba(16,185,129,.22); color: #d1fae5; border-color: rgba(16,185,129,.45); }
+    .layout {
+      max-width: 1440px; margin: 20px auto; padding: 0 20px;
+      display: grid; grid-template-columns: 330px 1fr; gap: 18px;
+    }
+    @media (max-width: 980px) { .layout { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+      padding: 16px 18px; box-shadow: 0 1px 3px rgba(15,23,42,.04); margin-bottom: 16px;
+    }
+    .card h2 {
+      margin: 0 0 12px; font-size: 14px; font-weight: 700; color: var(--navy);
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin: 10px 0 4px; }
+    input[type="text"], textarea, select {
+      width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px;
+      font-size: 13px; color: var(--text); font-family: inherit; background: #fff;
+    }
+    textarea { resize: vertical; min-height: 76px; }
+    input:focus, textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(29,78,216,.12); }
+    .presets { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .preset-btn {
+      font-size: 11.5px; padding: 4px 9px; border-radius: 6px; border: 1px solid #cbd5e1;
+      background: #f8fafc; color: var(--navy); cursor: pointer; font-weight: 600;
+    }
+    .preset-btn:hover { background: #eff6ff; border-color: #93c5fd; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 9px 14px; border-radius: 8px; border: none; cursor: pointer;
+      font-size: 13px; font-weight: 600; transition: .15s;
+    }
+    .btn-primary { background: var(--accent); color: #fff; width: 100%; margin-top: 12px; }
+    .btn-primary:hover { background: #1e40af; }
+    .btn-primary:disabled { background: #94a3b8; cursor: not-allowed; }
+    .btn-ok { background: var(--ok); color: #fff; }
+    .btn-ok:hover { background: #047857; }
+    .btn-ghost { background: #f1f5f9; color: var(--navy); border: 1px solid #cbd5e1; }
+    .btn-ghost:hover { background: #e2e8f0; }
+    .checkbox-row { display: flex; align-items: center; gap: 7px; margin-top: 10px; font-size: 12.5px; color: var(--muted); }
+    .checkbox-row input { width: auto; }
+    .stepper { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-bottom: 14px; }
+    @media (max-width: 720px) { .stepper { grid-template-columns: repeat(3, 1fr); } }
+    .step {
+      text-align: center; padding: 8px 6px; border-radius: 8px; font-size: 11.5px; font-weight: 600;
+      background: #f1f5f9; color: #64748b; border: 1px solid var(--border);
+    }
+    .step.active { background: #eff6ff; color: var(--accent); border-color: #93c5fd; }
+    .step.done { background: var(--ok-bg); color: var(--ok); border-color: #a7f3d0; }
+    .step.pause { background: var(--warn-bg); color: var(--warn); border-color: #fcd34d; }
+    .metrics-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; }
+    @media (max-width: 720px) { .metrics-grid { grid-template-columns: repeat(2, 1fr); } }
+    .metric {
+      background: #f8fafc; border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px;
+    }
+    .metric .k { font-size: 11.5px; color: var(--muted); }
+    .metric .v { font-size: 20px; font-weight: 700; color: var(--navy); margin-top: 2px; }
+    .metric.pass .v { color: var(--ok); }
+    .metric.fail .v { color: var(--bad); }
+    .report-box {
+      background: #fcfdff; border: 1px solid var(--border); border-radius: 10px;
+      padding: 18px 20px; font-size: 13.5px; line-height: 1.7;
+    }
+    .report-box h2 { font-size: 15px; color: var(--navy); border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin: 16px 0 8px; }
+    .report-box h2:first-child { margin-top: 0; }
+    .report-box ul { padding-left: 18px; margin: 6px 0; }
+    .report-box li { margin-bottom: 6px; }
+    .cite-pill {
+      display: inline-block; padding: 0 6px; margin: 0 2px; border-radius: 5px;
+      font-size: 11px; font-weight: 600; font-family: ui-monospace, Consolas, monospace;
+      background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; text-decoration: none;
+    }
+    .cite-pill.invalid { background: var(--bad-bg); color: var(--bad); border-color: #fecaca; }
+    .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+    .tab {
+      padding: 5px 11px; border-radius: 7px; font-size: 12px; font-weight: 600;
+      border: 1px solid var(--border); background: #f8fafc; color: var(--muted); cursor: pointer;
+    }
+    .tab.active { background: var(--navy); color: #fff; border-color: var(--navy); }
+    .ev-item {
+      border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px;
+      background: #fff; font-size: 12.5px;
+    }
+    .ev-item .ev-head { display: flex; justify-content: space-between; gap: 8px; font-weight: 600; color: var(--navy); }
+    .ev-item .ev-summary { color: #475569; margin-top: 4px; font-size: 12px; }
+    .job-row {
+      padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 7px;
+      cursor: pointer; display: flex; justify-content: space-between; align-items: center; font-size: 12.5px;
+    }
+    .job-row:hover { border-color: #93c5fd; background: #f8fafc; }
+    .status-dot { font-size: 11px; padding: 2px 7px; border-radius: 999px; font-weight: 600; }
+    .st-completed { background: var(--ok-bg); color: var(--ok); }
+    .st-awaiting_approval { background: var(--warn-bg); color: var(--warn); }
+    .st-failed { background: var(--bad-bg); color: var(--bad); }
+    .st-running { background: #eff6ff; color: var(--accent); }
+    .notice {
+      padding: 10px 12px; border-radius: 8px; font-size: 12.5px; margin-bottom: 12px;
+      background: var(--warn-bg); color: #92400e; border: 1px solid #fcd34d;
+    }
+    .empty { text-align: center; color: var(--muted); padding: 48px 18px; font-size: 13.5px; }
+    .spinner {
+      display: inline-block; width: 14px; height: 14px; border: 2px solid rgba(255,255,255,.35);
+      border-top-color: #fff; border-radius: 50%; animation: spin .7s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>BioTarget DeepResearch</h1>
+    <p>LangGraph Multi-Agent 靶点成药性与临床格局深研台 · OpenTargets + ChEMBL + PubMed + ClinicalTrials.gov</p>
+  </div>
+  <div class="health-bar" id="healthBar">
+    <span class="badge">Connecting...</span>
+  </div>
+</header>
+
+<div class="layout">
+  <aside>
+    <div class="card">
+      <h2>新建靶点调研</h2>
+      <label for="targetInput">靶点基因 Symbol</label>
+      <input id="targetInput" type="text" value="EGFR" placeholder="如 EGFR / KRAS / CLDN18.2 / ERBB2" />
+      <label for="indInput">重点适应症（可选）</label>
+      <input id="indInput" type="text" value="non-small cell lung cancer" placeholder="如 glioblastoma / pancreatic cancer" />
+      <div class="presets">
+        <button class="preset-btn" onclick="setPreset('EGFR','non-small cell lung cancer')">EGFR · NSCLC</button>
+        <button class="preset-btn" onclick="setPreset('KRAS','pancreatic cancer')">KRAS · 胰腺癌</button>
+        <button class="preset-btn" onclick="setPreset('CLDN18.2','gastric cancer')">CLDN18.2 · 胃癌</button>
+        <button class="preset-btn" onclick="setPreset('ERBB2','breast cancer')">ERBB2 · 乳腺癌</button>
+      </div>
+      <div class="checkbox-row">
+        <input id="autoApprove" type="checkbox" />
+        <label for="autoApprove" style="margin:0;font-weight:500;">跳过人工提纲审核（直出报告）</label>
+      </div>
+      <button class="btn btn-primary" id="startBtn" onclick="startResearch()">启动 LangGraph 调研</button>
+      <div id="formErr" style="color:var(--bad);font-size:12px;margin-top:8px;"></div>
+    </div>
+
+    <div class="card">
+      <h2>历史任务 <button class="btn btn-ghost" style="padding:3px 8px;font-size:11px;" onclick="loadHistory()">刷新</button></h2>
+      <div id="historyList"><div style="font-size:12px;color:var(--muted);">暂无任务</div></div>
+    </div>
+  </aside>
+
+  <main>
+    <div class="card">
+      <div class="stepper" id="stepper">
+        <div class="step" data-step="resolve_target">1. 靶点解析</div>
+        <div class="step" data-step="planner_agent">2. 提纲规划</div>
+        <div class="step" data-step="human_review">3. 人工审核</div>
+        <div class="step" data-step="evidence_fanout">4. 四源并发</div>
+        <div class="step" data-step="synthesis_agent">5. 报告合成</div>
+        <div class="step" data-step="critic_auditor">6. 引用核查</div>
+      </div>
+
+      <div id="emptyState" class="empty">
+        在左侧输入靶点（或点击预设肿瘤靶点），启动后系统将先调用 <b>OpenTargets</b> 解析成药性与已知药物，由 <b>Planner Agent</b> 生成调研提纲并暂停在 <b>Human-in-the-Loop</b> 节点等待你审阅。
+      </div>
+
+      <!-- HITL Review Panel -->
+      <div id="hitlPanel" class="hidden">
+        <div class="notice">
+          <strong>⏸ 已触发 LangGraph Human-in-the-Loop 中断：</strong>请核对或修订下列调研提纲，确认后将并发拉取 OpenTargets / ChEMBL / PubMed / ClinicalTrials.gov 四源证据并生成带严格 ID 溯源的报告。
+        </div>
+        <div id="targetSummary" style="font-size:12.5px;color:#334155;margin-bottom:8px;"></div>
+        <label for="planInds">聚焦适应症（每行一个）</label>
+        <textarea id="planInds"></textarea>
+        <label for="planQs">核心调研问题（每行一个）</label>
+        <textarea id="planQs" style="min-height:92px;"></textarea>
+        <label for="planMods">关注药物模态（逗号分隔）</label>
+        <input id="planMods" type="text" />
+        <label for="planNotes">人工审阅备注（会直接注入报告生成 Agent）</label>
+        <input id="planNotes" type="text" placeholder="如：重点关注三代 TKI 耐药后联合方案及 ADC 临床进展" />
+        <div style="margin-top:12px;display:flex;gap:10px;align-items:center;">
+          <button class="btn btn-ok" id="approveBtn" onclick="approvePlan()">确认提纲并继续深研</button>
+          <span id="approveHint" style="font-size:12px;color:var(--muted);"></span>
+        </div>
+      </div>
+
+      <!-- Completed Result Panel -->
+      <div id="resultPanel" class="hidden">
+        <div class="metrics-grid" id="metricsGrid"></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap;">
+          <strong style="font-size:14px;color:var(--navy);" id="reportHeading">调研简报</strong>
+          <div style="display:flex;gap:8px;">
+            <a class="btn btn-ghost" id="exportLink" href="#" download>导出 Markdown 卷宗</a>
+          </div>
+        </div>
+        <div id="auditNotice" class="notice hidden"></div>
+        <div class="report-box" id="reportBox"></div>
+      </div>
+    </div>
+
+    <div class="card hidden" id="evidenceCard">
+      <h2>四源原始证据库 <span style="font-size:12px;color:var(--muted);font-weight:500;" id="evCountLabel"></span></h2>
+      <div class="tabs" id="evTabs"></div>
+      <div id="evList"></div>
+    </div>
+  </main>
+</div>
+
+<script>
+const STAGE_ORDER = ["resolve_target","planner_agent","human_review","evidence_fanout","synthesis_agent","critic_auditor"];
+let currentJob = null;
+let currentSourceFilter = "all";
+
+function setPreset(sym, ind) {
+  document.getElementById("targetInput").value = sym;
+  document.getElementById("indInput").value = ind;
+}
+
+function escapeHtml(s) {
+  return String(s || "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+
+function renderStepper(stage, status) {
+  const idx = stage === "completed" ? 6 : STAGE_ORDER.indexOf(stage);
+  document.querySelectorAll("#stepper .step").forEach((el, i) => {
+    el.className = "step";
+    if (status === "completed" || (idx >= 0 && i < idx)) el.classList.add("done");
+    else if (i === idx && status === "awaiting_approval") el.classList.add("pause");
+    else if (i === idx && status === "running") el.classList.add("active");
+  });
+}
+
+async function loadHealth() {
+  try {
+    const r = await fetch("/api/health");
+    const h = await r.json();
+    document.getElementById("healthBar").innerHTML = `
+      <span class="badge ${h.llm_configured ? "ok" : ""}">LLM: ${escapeHtml(h.llm_model)} ${h.llm_configured ? "✓" : "未配置"}</span>
+      <span class="badge ok">DB: ${escapeHtml(h.db_backend)}</span>
+      <span class="badge ok">Broker: ${escapeHtml(h.broker_backend)}</span>
+    `;
+  } catch (e) {
+    document.getElementById("healthBar").innerHTML = `<span class="badge">离线</span>`;
+  }
+}
+
+async function loadHistory() {
+  const r = await fetch("/api/jobs?limit=15");
+  const d = await r.json();
+  const box = document.getElementById("historyList");
+  if (!d.jobs.length) {
+    box.innerHTML = `<div style="font-size:12px;color:var(--muted);">暂无任务</div>`;
+    return;
+  }
+  box.innerHTML = d.jobs.map(j => `
+    <div class="job-row" onclick="openJob('${escapeHtml(j.job_id)}')">
+      <div><strong>${escapeHtml(j.target_symbol)}</strong> <span style="color:var(--muted);font-size:11.5px;">${escapeHtml(j.indication || "全适应症")}</span></div>
+      <span class="status-dot st-${escapeHtml(j.status)}">${escapeHtml(j.status === "awaiting_approval" ? "待审核" : j.status === "completed" ? "已完成" : j.status === "failed" ? "失败" : "运行中")}</span>
+    </div>
+  `).join("");
+}
+
+async function openJob(jobId) {
+  const r = await fetch(`/api/jobs/${jobId}`);
+  const job = await r.json();
+  renderJob(job);
+}
+
+async function startResearch() {
+  const btn = document.getElementById("startBtn");
+  const errEl = document.getElementById("formErr");
+  errEl.textContent = "";
+  const target_symbol = document.getElementById("targetInput").value.trim();
+  const indication = document.getElementById("indInput").value.trim();
+  const auto_approve = document.getElementById("autoApprove").checked;
+  if (!target_symbol) { errEl.textContent = "请输入靶点 Symbol"; return; }
+
+  btn.disabled = true;
+  btn.innerHTML = `<span class="spinner"></span> ${auto_approve ? "正在执行全流程调研..." : "正在解析靶点并生成提纲..."}`;
+  renderStepper("planner_agent", "running");
+  try {
+    const r = await fetch("/api/jobs", {
+      method: "POST",
+      headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({ target_symbol, indication, max_per_source: 6, auto_approve }),
+    });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || "启动失败");
+    renderJob(data);
+    loadHistory();
+  } catch (e) {
+    errEl.textContent = String(e.message || e);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "启动 LangGraph 调研";
+  }
+}
+
+async function approvePlan() {
+  if (!currentJob) return;
+  const btn = document.getElementById("approveBtn");
+  const hint = document.getElementById("approveHint");
+  btn.disabled = true;
+  btn.innerHTML = `<span class="spinner"></span> 四源并发检索 & LLM 合成核查中...`;
+  hint.textContent = "约需 15–45 秒，请稍候";
+  renderStepper("evidence_fanout", "running");
+
+  const payload = {
+    focus_indications: document.getElementById("planInds").value.split("\n").map(s => s.trim()).filter(Boolean),
+    research_questions: document.getElementById("planQs").value.split("\n").map(s => s.trim()).filter(Boolean),
+    modalities: document.getElementById("planMods").value.split(/[,，]/).map(s => s.trim()).filter(Boolean),
+    reviewer_notes: document.getElementById("planNotes").value.trim(),
+  };
+
+  try {
+    const r = await fetch(`/api/jobs/${currentJob.job_id}/approve`, {
+      method: "POST",
+      headers: {"Content-Type":"application/json"},
+      body: JSON.stringify(payload),
+    });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || "恢复执行失败");
+    renderJob(data);
+    loadHistory();
+  } catch (e) {
+    hint.textContent = "错误: " + (e.message || e);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "确认提纲并继续深研";
+  }
+}
+
+function renderMarkdownWithCitations(md, evidenceMap) {
+  const lines = String(md || "").split("\n");
+  let html = "";
+  let inUl = false;
+  const closeUl = () => { if (inUl) { html += "</ul>"; inUl = false; } };
+  const inline = (txt) => {
+    let out = escapeHtml(txt).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    out = out.replace(/\[((?:PMID:\d+|NCT\d{8}|ENSG\d{11}|CHEMBL\d+))\]/g, (_, cid) => {
+      const ev = evidenceMap.get(cid);
+      if (ev && ev.url) return `<a class="cite-pill" href="${escapeHtml(ev.url)}" target="_blank" rel="noopener">${escapeHtml(cid)}</a>`;
+      if (ev) return `<span class="cite-pill">${escapeHtml(cid)}</span>`;
+      return `<span class="cite-pill invalid" title="未在证据库中核验">${escapeHtml(cid)} ⚠</span>`;
+    });
+    return out;
+  };
+  for (const raw of lines) {
+    const s = raw.trim();
+    if (!s) { closeUl(); continue; }
+    if (s.startsWith("### ")) { closeUl(); html += `<h3 style="font-size:13.5px;margin:10px 0 4px;color:var(--navy);">${inline(s.slice(4))}</h3>`; continue; }
+    if (s.startsWith("## ")) { closeUl(); html += `<h2>${inline(s.slice(3))}</h2>`; continue; }
+    if (s.startsWith("# ")) { closeUl(); html += `<h2>${inline(s.slice(2))}</h2>`; continue; }
+    if (/^[-*•]\s+/.test(s)) {
+      if (!inUl) { html += "<ul>"; inUl = true; }
+      html += `<li>${inline(s.replace(/^[-*•]\s+/, ""))}</li>`;
+      continue;
+    }
+    closeUl();
+    html += `<p style="margin:6px 0;">${inline(s)}</p>`;
+  }
+  closeUl();
+  return html;
+}
+
+function renderEvidence(items) {
+  const card = document.getElementById("evidenceCard");
+  if (!items || !items.length) { card.classList.add("hidden"); return; }
+  card.classList.remove("hidden");
+  const counts = { all: items.length };
+  for (const e of items) counts[e.source] = (counts[e.source] || 0) + 1;
+  document.getElementById("evCountLabel").textContent = `共 ${items.length} 条唯一证据`;
+  const labels = { all: "全部", opentargets: "OpenTargets", chembl: "ChEMBL", clinicaltrials: "ClinicalTrials", pubmed: "PubMed" };
+  document.getElementById("evTabs").innerHTML = Object.keys(labels)
+    .filter(k => k === "all" || counts[k])
+    .map(k => `<button class="tab ${currentSourceFilter === k ? "active" : ""}" onclick="currentSourceFilter='${k}';renderEvidence(currentJob.evidence);">${labels[k]} (${counts[k] || 0})</button>`)
+    .join("");
+  const shown = currentSourceFilter === "all" ? items : items.filter(e => e.source === currentSourceFilter);
+  document.getElementById("evList").innerHTML = shown.map(e => `
+    <div class="ev-item">
+      <div class="ev-head">
+        <span><span class="cite-pill">${escapeHtml(e.evidence_id)}</span> ${escapeHtml(e.title)}</span>
+        <span style="font-size:11px;color:var(--muted);white-space:nowrap;">${escapeHtml(e.source)}</span>
+      </div>
+      <div class="ev-summary">${escapeHtml(e.summary)} ${e.url ? `<a href="${escapeHtml(e.url)}" target="_blank" rel="noopener" style="color:var(--accent);">原文链接 ↗</a>` : ""}</div>
+    </div>
+  `).join("");
+}
+
+function renderJob(job) {
+  currentJob = job;
+  document.getElementById("emptyState").classList.add("hidden");
+  renderStepper(job.current_stage, job.status);
+
+  const hitl = document.getElementById("hitlPanel");
+  const res = document.getElementById("resultPanel");
+
+  if (job.status === "awaiting_approval" && job.plan) {
+    hitl.classList.remove("hidden");
+    res.classList.add("hidden");
+    const ti = job.target_info || {};
+    document.getElementById("targetSummary").innerHTML =
+      `已解析靶点：<strong>${escapeHtml(ti.approved_symbol || job.target_symbol)}</strong> (${escapeHtml(ti.ensembl_id || "未命中")}) · ${escapeHtml(ti.approved_name || "")} · 已知药物 ${escapeHtml((ti.known_drugs || []).length)} 个`;
+    document.getElementById("planInds").value = (job.plan.focus_indications || []).join("\n");
+    document.getElementById("planQs").value = (job.plan.research_questions || []).join("\n");
+    document.getElementById("planMods").value = (job.plan.modalities || []).join(", ");
+    document.getElementById("planNotes").value = job.plan.reviewer_notes || "";
+  } else if (job.status === "completed") {
+    hitl.classList.add("hidden");
+    res.classList.remove("hidden");
+    const audit = job.audit || {};
+    const prec = ((audit.citation_precision || 0) * 100).toFixed(1) + "%";
+    const gr = ((audit.claim_grounding_rate || 0) * 100).toFixed(1) + "%";
+    const invalidCount = (audit.invalid_citations || []).length;
+    document.getElementById("metricsGrid").innerHTML = `
+      <div class="metric ${invalidCount === 0 ? "pass" : "fail"}"><div class="k">引用准确率 (Precision)</div><div class="v">${prec}</div></div>
+      <div class="metric ${(audit.claim_grounding_rate || 0) >= 0.85 ? "pass" : "fail"}"><div class="k">论断有据率 (Grounding)</div><div class="v">${gr}</div></div>
+      <div class="metric"><div class="k">唯一证据数 / 自修复</div><div class="v">${(job.evidence || []).length} / ${job.revision_count || 0}</div></div>
+      <div class="metric"><div class="k">耗时 / Tokens</div><div class="v" style="font-size:16px;">${job.latency_seconds || 0}s · ${(job.token_usage || {}).total_tokens || 0}</div></div>
+    `;
+    document.getElementById("reportHeading").textContent = `${job.target_symbol} 靶点调研简报 (${job.target_info?.ensembl_id || ""})`;
+    document.getElementById("exportLink").href = `/api/jobs/${job.job_id}/export`;
+    const auditNotice = document.getElementById("auditNotice");
+    if (invalidCount > 0 || (audit.unsupported_claims || []).length > 0) {
+      auditNotice.classList.remove("hidden");
+      auditNotice.textContent = `核查提醒：残留无效 ID ${invalidCount} 个，未引用论断 ${(audit.unsupported_claims || []).length} 条。`;
+    } else {
+      auditNotice.classList.add("hidden");
+    }
+    const evMap = new Map((job.evidence || []).map(e => [e.evidence_id, e]));
+    document.getElementById("reportBox").innerHTML = renderMarkdownWithCitations(job.report_markdown, evMap);
+  }
+  renderEvidence(job.evidence || []);
+}
+
+loadHealth();
+loadHistory();
+</script>
+</body>
+</html>
