@@ -15,7 +15,7 @@
 
 *基于 **LangGraph（Human-in-the-Loop 中断/恢复）** + **FastAPI** + **PostgreSQL 16 & Redis 7**，并发接入 **OpenTargets / ChEMBL / PubMed / ClinicalTrials.gov** 四大生物医药权威库，并内置**确定性引用核查与自动修复环**。*
 
-[核心对比](#-为什么需要-biotarget-deepresearch) · [实景界面与示例报告](#-实景界面与真实输出示例) · [架构流程](#-架构与-langgraph-状态机) · [评测数据](#-评测结果真实复现) · [快速启动](#-快速启动) · [API 参考](#-rest--sse-api-参考)
+[核心对比](#为什么需要-biotarget-deepresearch) · [实景界面与示例报告](#实景界面与真实输出示例) · [架构流程](#架构与-langgraph-状态机) · [评测数据](#评测结果真实复现) · [快速启动](#快速启动) · [API 参考](#rest--sse-api-参考)
 
 </div>
 

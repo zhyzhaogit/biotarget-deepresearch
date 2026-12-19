@@ -15,7 +15,7 @@
 
 *Powered by **LangGraph (Human-in-the-Loop interrupt/resume)**, **FastAPI**, **PostgreSQL 16 + Redis 7**, and **4 live biomedical APIs** (**OpenTargets**, **ChEMBL**, **PubMed**, **ClinicalTrials.gov**), protected by a **deterministic citation auditor & self-repair loop**.*
 
-[Why This Project](#-why-biotarget-deepresearch) · [Screenshots & Sample Dossier](#-screenshots--sample-output) · [Architecture](#-architecture--langgraph-state-machine) · [Benchmarks](#-evaluation-results-reproducible) · [Quickstart](#-quickstart) · [API Reference](#-rest--sse-api-reference)
+[Why This Project](#why-biotarget-deepresearch) · [Screenshots & Sample Dossier](#screenshots--sample-output) · [Architecture](#architecture--langgraph-state-machine) · [Benchmarks](#evaluation-results-reproducible) · [Quickstart](#quickstart) · [API Reference](#rest--sse-api-reference)
 
 </div>
 
