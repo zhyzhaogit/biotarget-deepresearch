@@ -22,6 +22,10 @@ _NON_CLAIM_PREFIXES = (
     "免责声明",
     "以上",
     "注：",
+    "evidence gap:",
+    "recommendation:",
+    "证据缺口：",
+    "建议：",
 )
 
 
@@ -54,7 +58,7 @@ _EXPLICIT_STATUS = re.compile(
 )
 
 
-def _claim_lines(markdown: str) -> Iterator[str]:
+def iter_claim_lines(markdown: str) -> Iterator[tuple[int, str]]:
     lines = markdown.splitlines()
     fence = ""
     for idx, raw in enumerate(lines):
@@ -68,11 +72,11 @@ def _claim_lines(markdown: str) -> Iterator[str]:
         if line.startswith("|"):
             is_header = idx + 1 < len(lines) and _TABLE_SEPARATOR.fullmatch(lines[idx + 1].strip())
             if not is_header and not _TABLE_SEPARATOR.fullmatch(line):
-                yield line
+                yield idx + 1, line
             continue
         body = re.sub(r"^(?:[-*•]|\d+\.)\s+", "", line).strip()
-        if len(body) >= 18 and not body.lower().startswith(_NON_CLAIM_PREFIXES):
-            yield line
+        if re.search(r"\w", body) and (extract_citations(body) or not body.lower().startswith(_NON_CLAIM_PREFIXES)):
+            yield idx + 1, line
 
 
 def _trial_fact_conflicts(line: str, citation_ids: list[str], trials: dict[str, EvidenceItem]) -> list[str]:
@@ -136,7 +140,7 @@ def audit_report(report_markdown: str, evidence_items: list[EvidenceItem]) -> Ci
     conflicts: list[str] = []
     trials = {item.evidence_id: item for item in evidence_items if item.source == "clinicaltrials"}
 
-    for line in _claim_lines(report_markdown):
+    for _, line in iter_claim_lines(report_markdown):
         total_claims += 1
         line_cids = extract_citations(line)
         conflicts.extend(_trial_fact_conflicts(line, line_cids, trials))

@@ -19,6 +19,7 @@ from biotarget.graph import build_research_graph, make_resume_command
 from biotarget.llm import LLMClient
 from biotarget.schemas import (
     CitationAudit,
+    ClaimCheck,
     EvidenceItem,
     JobCreateRequest,
     JobRecord,
@@ -55,24 +56,47 @@ def _sync_record_from_state(record: JobRecord, state: dict[str, Any]) -> JobReco
     return record
 
 
+def _markdown_text(value: str) -> str:
+    return re.sub(r"([\\`*_\[\]<>|&])", r"\\\1", " ".join(value.split()))
+
+
 def _retrieval_appendix(attempts: list[RetrievalAttempt]) -> str:
     if not attempts:
         return ""
 
-    def markdown_text(value: str) -> str:
-        return re.sub(r"([\\`*_\[\]<>|])", r"\\\1", " ".join(value.split()))
-
     lines = ["\n\n---\n\n## Retrieval Log\n", "Retrieved records are candidates for review.\n"]
     for attempt in attempts:
-        condition = f"; condition: {markdown_text(attempt.condition)}" if attempt.condition else ""
-        ids = ", ".join(markdown_text(eid) for eid in attempt.evidence_ids) or "none"
-        question = markdown_text(attempt.question or "Baseline target search")
+        condition = f"; condition: {_markdown_text(attempt.condition)}" if attempt.condition else ""
+        ids = ", ".join(_markdown_text(eid) for eid in attempt.evidence_ids) or "none"
+        question = _markdown_text(attempt.question or "Baseline target search")
         reused = " (reused query result)" if attempt.reused else ""
         lines.append(
             f"- **{question}** · {attempt.source} · {attempt.stage} · {attempt.status}{reused}\n"
-            f"  - Query: {markdown_text(attempt.query)}{condition}\n"
+            f"  - Query: {_markdown_text(attempt.query)}{condition}\n"
             f"  - Retrieved: {attempt.returned_count}; retained IDs: {ids}"
         )
+    return "\n".join(lines) + "\n"
+
+
+def _claim_appendix(checks: list[ClaimCheck]) -> str:
+    heading = "\n\n---\n\n## Claim Evidence Audit\n\n"
+    if not checks:
+        return heading + "No claim-level evidence checks were recorded for this report.\n"
+
+    lines = [heading, "Model-assisted assessment of the retrieved source passages and fields.\n"]
+    for check in checks:
+        lines.append(
+            f"**Report line {check.line_number} · {check.status.capitalize()}**\n\n"
+            f"{_markdown_text(check.claim)}\n\n"
+            f"Citations: {', '.join(_markdown_text(cid) for cid in check.citations) or 'none'}\n"
+        )
+        if check.reason:
+            lines.append(f"{_markdown_text(check.reason)}\n")
+        for excerpt in check.quotes:
+            label = _markdown_text(f"{excerpt.evidence_id} · {excerpt.source} · {excerpt.label}")
+            if re.fullmatch(r"https?://[^\s<>\\]+", excerpt.url, flags=re.IGNORECASE):
+                label = f"[{label}](<{excerpt.url}>)"
+            lines.append(f"{label}\n\n> {_markdown_text(excerpt.quote)}\n")
     return "\n".join(lines) + "\n"
 
 
@@ -323,7 +347,8 @@ def create_app(
             for e in record.evidence
         )
         return PlainTextResponse(
-            content=header + record.report_markdown + refs + _retrieval_appendix(record.retrieval_log),
+            content=(header + record.report_markdown + refs + _claim_appendix(audit.claim_checks)
+                     + _retrieval_appendix(record.retrieval_log)),
             media_type="text/markdown; charset=utf-8",
             headers={
                 "Content-Disposition": f'attachment; filename="biotarget_{record.target_symbol}_{job_id}.md"'

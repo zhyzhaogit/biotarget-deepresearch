@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import httpx
 
 from biotarget.connectors.http_client import create_async_client, request_with_retry
-from biotarget.schemas import EvidenceItem
+from biotarget.schemas import EvidenceItem, EvidencePassage
 
 CHEMBL_API_BASE = "https://www.ebi.ac.uk/chembl/api/data"
 
@@ -61,7 +62,7 @@ def parse_chembl_activities(
     max_results: int = 6,
 ) -> list[EvidenceItem]:
     activities = payload.get("activities") or []
-    parsed: list[tuple[float, dict[str, Any]]] = []
+    parsed: list[tuple[float, dict[str, Any], dict[str, Any]]] = []
     seen_activity_ids: set[int | str] = set()
 
     for act in activities:
@@ -84,7 +85,19 @@ def parse_chembl_activities(
             "pchembl_value": act.get("pchembl_value"),
             "document_year": act.get("document_year"),
         }
-        measurement = (nm_val, metadata)
+        fields = {
+            key: act[key]
+            for key in (
+                "activity_id", "molecule_chembl_id", "molecule_pref_name", "target_chembl_id", "assay_chembl_id",
+                "standard_type", "standard_relation", "standard_value", "standard_units", "pchembl_value",
+                "document_chembl_id", "document_year",
+            )
+            if act.get(key) not in (None, "")
+        }
+        description = " ".join((act.get("assay_description") or "").split())[:1600]
+        if description:
+            fields["assay_description"] = description
+        measurement = (nm_val, metadata, fields)
         if activity_id is None and measurement in parsed:
             continue
         if activity_id is not None:
@@ -93,7 +106,7 @@ def parse_chembl_activities(
 
     parsed.sort(key=lambda pair: pair[0])
     items: list[EvidenceItem] = []
-    for nm_val, meta in parsed[:max_results]:
+    for nm_val, meta, fields in parsed[:max_results]:
         mol_id = meta["molecule_chembl_id"]
         name = meta["pref_name"]
         year_part = f" ({meta['document_year']})" if meta.get("document_year") else ""
@@ -109,6 +122,7 @@ def parse_chembl_activities(
                 ),
                 url=f"https://www.ebi.ac.uk/chembl/compound_report_card/{mol_id}/",
                 metadata=meta,
+                passages=[EvidencePassage(label="ChEMBL activity fields", text=json.dumps(fields, ensure_ascii=False))],
             )
         )
     return items
@@ -144,7 +158,8 @@ async def fetch_chembl_evidence(
             f"{CHEMBL_API_BASE}/target/search.json",
             params={"q": search_sym, "limit": 8},
         )
-        target_chembl_id = parse_chembl_target(resp_q.json(), search_sym)
+        target_payload = resp_q.json()
+        target_chembl_id = parse_chembl_target(target_payload, search_sym)
 
         if not target_chembl_id:
             return "", []
@@ -184,7 +199,14 @@ async def fetch_chembl_evidence(
                 resp_ki.json(),
                 max_results=max_results,
             )
-        # Also include target record itself so CHEMBL target ID is citable
+        # Keep the directly observed fields from the selected record separate from the generated overview.
+        raw_target = next(
+            (row for row in target_payload.get("targets") or [] if row.get("target_chembl_id") == target_chembl_id),
+            {},
+        )
+        target_fields = {
+            key: raw_target[key] for key in ("target_chembl_id", "pref_name", "organism", "target_type") if raw_target.get(key)
+        }
         target_item = EvidenceItem(
             evidence_id=target_chembl_id,
             source="chembl",
@@ -192,6 +214,9 @@ async def fetch_chembl_evidence(
             summary=f"Human protein target entry in ChEMBL ({target_chembl_id}) with {len(items)} top-ranked IC50/Ki compound records retrieved.",
             url=f"https://www.ebi.ac.uk/chembl/target_report_card/{target_chembl_id}/",
             metadata={"target_chembl_id": target_chembl_id, "symbol": search_sym},
+            passages=[EvidencePassage(
+                label="ChEMBL target fields", text=json.dumps(target_fields, ensure_ascii=False),
+            )] if target_fields else [],
         )
         return target_chembl_id, [target_item, *items]
     finally:

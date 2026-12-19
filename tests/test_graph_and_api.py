@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -10,17 +11,34 @@ from fastapi.testclient import TestClient
 from biotarget.api import create_app
 from biotarget.config import Settings
 from biotarget.connectors import aggregator, clinicaltrials, pubmed
-from biotarget.schemas import EvidenceItem, TargetResolution
+from biotarget.schemas import EvidenceItem, EvidencePassage, TargetResolution
 
 
 class FakeRepairLLM:
-    def __init__(self, trial_conflict: bool = False) -> None:
-        self.trial_conflict = trial_conflict
+    def __init__(self, scenario: str = "repaired") -> None:
+        self.scenario = scenario
 
     def is_configured(self) -> bool:
         return True
 
     async def complete_json(self, system_prompt: str, user_prompt: str, *, max_tokens: int = 1200):
+        if user_prompt.startswith("{"):
+            if self.scenario == "unavailable":
+                raise TimeoutError("Synthetic judge timeout")
+            payload = json.loads(user_prompt)
+            checks = []
+            for claim in payload["claims"]:
+                ref = claim["refs"][0]
+                quote = payload["passages"][ref]["text"]
+                status = {
+                    "trial_conflict": "contradicted",
+                    "unsupported": "insufficient",
+                }.get(self.scenario, "supported")
+                checks.append({
+                    "claim_id": claim["claim_id"], "status": status, "reason": "Fixture judgment",
+                    "quotes": [{"ref": ref, "quote": quote}] if status != "insufficient" else [],
+                })
+            return {"checks": checks}, {"total_tokens": 7}
         return (
             {
                 "focus_indications": ["non-small cell lung cancer"],
@@ -32,11 +50,15 @@ class FakeRepairLLM:
         )
 
     async def complete_text(self, system_prompt: str, user_prompt: str, *, max_tokens: int = 2400):
-        if self.trial_conflict:
+        if self.scenario == "trial_conflict":
             return (
                 "- The Phase 3 trial is completed [NCT05123456].\n",
                 {"prompt_tokens": 80, "completion_tokens": 60, "total_tokens": 140},
             )
+        if self.scenario == "unsupported":
+            return "- The profile reported a tenfold drop in mortality [ENSG00000146648].", {}
+        if self.scenario == "unavailable":
+            return "- The EGFR profile lists a link to NSCLC [ENSG00000146648].", {}
         if "AUDIT FINDINGS:" in user_prompt:
             return (
                 "## 1. Executive Summary\n"
@@ -54,26 +76,33 @@ class FakeRepairLLM:
         )
 
 
-@pytest.mark.parametrize("trial_conflict", [False, True], ids=["repaired", "requires_review"])
-def test_hitl_workflow_and_critic_self_repair(tmp_path, trial_conflict):
+@pytest.mark.parametrize("scenario", ["repaired", "trial_conflict", "unsupported", "unavailable"])
+def test_hitl_workflow_and_critic_self_repair(tmp_path, scenario):
     drug = EvidenceItem(
         evidence_id="CHEMBL3353410", source="opentargets", title="Osimertinib", summary="Drug profile",
     )
     async def fake_resolver(symbol, **kwargs):
         res = TargetResolution(query_symbol=symbol, ensembl_id="ENSG00000146648", approved_symbol="EGFR")
-        items = [EvidenceItem(evidence_id="ENSG00000146648", source="opentargets", title="EGFR", summary="NSCLC target")]
+        items = [EvidenceItem(
+            evidence_id="ENSG00000146648", source="opentargets", title="EGFR", summary="NSCLC target",
+            passages=[EvidencePassage(label="Disease association", text="EGFR is strongly linked to NSCLC.")],
+        )]
         return res, [*items, drug]
 
     async def fake_aggregator(target_info, plan, settings, **kwargs):
         return (
             [
                 drug,
-                EvidenceItem(evidence_id="CHEMBL3353410", source="chembl", title="Osimertinib", summary="IC50 12 nM"),
+                EvidenceItem(
+                    evidence_id="CHEMBL3353410", source="chembl", title="Osimertinib", summary="IC50 12 nM",
+                    passages=[EvidencePassage(label="Activity", text="Osimertinib is active against EGFR.")],
+                ),
                 EvidenceItem(
                     evidence_id="NCT05123456",
                     source="clinicaltrials",
                     title="EGFR trial",
                     summary="Phase 2. Recruiting.",
+                    passages=[EvidencePassage(label="Registry data", text="Phase 2. Recruiting. Combination therapy.")],
                     metadata={"phases": ["PHASE2"], "status": "RECRUITING"},
                 ),
             ],
@@ -90,7 +119,7 @@ def test_hitl_workflow_and_critic_self_repair(tmp_path, trial_conflict):
         settings,
         resolver_fn=fake_resolver,
         aggregator_fn=fake_aggregator,
-        llm_client=FakeRepairLLM(trial_conflict),
+        llm_client=FakeRepairLLM(scenario),
     )
 
     with TestClient(app) as client:
@@ -118,18 +147,21 @@ def test_hitl_workflow_and_critic_self_repair(tmp_path, trial_conflict):
         )
         assert r_approve.status_code == 200
         done = r_approve.json()
-        assert done["revision_count"] == 1
+        assert done["revision_count"] == (0 if scenario == "unavailable" else 1)
         assert [e["source"] for e in done["evidence"] if e["evidence_id"] == drug.evidence_id] == [
             "opentargets", "chembl",
         ]
         r_export = client.get(f"/api/jobs/{job_id}/export")
         r_events = client.get(f"/api/jobs/{job_id}/events")
         assert r_events.status_code == 200
-        assert client.get(f"/api/jobs/{job_id}").json()["status"] == done["status"]
-        if trial_conflict:
+        saved = client.get(f"/api/jobs/{job_id}").json()
+        assert saved["status"] == done["status"]
+        assert saved["audit"]["claim_checks"] == done["audit"]["claim_checks"]
+        if scenario == "trial_conflict":
             assert done["status"] == "needs_review"
             assert done["audit"]["passed"] is False
             assert len(done["audit"]["trial_fact_conflicts"]) == 2
+            assert done["audit"]["claim_checks"][0]["status"] == "contradicted"
             assert r_export.status_code == 409
             assert '"stage": "done", "status": "needs_review"' in r_events.text
             # Older jobs could be saved as completed even if the audit failed.
@@ -137,6 +169,12 @@ def test_hitl_workflow_and_critic_self_repair(tmp_path, trial_conflict):
             record.status = "completed"
             app.state.store.save(record)
             assert client.get(f"/api/jobs/{job_id}/export").status_code == 409
+        elif scenario in ("unsupported", "unavailable"):
+            assert done["status"] == "needs_review"
+            assert done["audit"]["citation_precision"] == 1.0
+            expected = "unverified" if scenario == "unavailable" else "insufficient"
+            assert [check["status"] for check in done["audit"]["claim_checks"]] == [expected]
+            assert r_export.status_code == 409
         else:
             assert done["status"] == "completed"
             assert done["audit"]["passed"] is True
@@ -144,6 +182,9 @@ def test_hitl_workflow_and_critic_self_repair(tmp_path, trial_conflict):
             assert "PMID:99999999" not in done["report_markdown"]
             assert r_export.status_code == 200
             assert "Verified Evidence Appendix" in r_export.text
+            assert "## Claim Evidence Audit" in r_export.text
+            assert "EGFR is strongly linked to NSCLC" in r_export.text
+            assert all(check["status"] == "supported" for check in done["audit"]["claim_checks"])
             assert "opentargets: 2, chembl: 1, pubmed: 0 (retrieval error), clinicaltrials: 1" in r_export.text
 
 
@@ -155,6 +196,7 @@ def test_approved_questions_drive_http_queries_and_persist_evidence_trace(tmp_pa
         resolved = TargetResolution(query_symbol=symbol, approved_symbol=symbol, ensembl_id="ENSG00000146648")
         return resolved, [EvidenceItem(
             evidence_id=resolved.ensembl_id, source="opentargets", title=symbol, summary="Target profile",
+            passages=[EvidencePassage(label="Target profile", text="The evidence catalog includes an EGFR target profile.")],
         )]
 
     async def fake_chembl(symbol, **kwargs):

@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 import httpx
 
 from biotarget.connectors.http_client import create_async_client, request_with_retry
-from biotarget.schemas import EvidenceItem
+from biotarget.schemas import EvidenceItem, EvidencePassage
 
 ESEARCH_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
 EFETCH_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
@@ -29,10 +29,21 @@ def parse_pubmed_xml(xml_text: str) -> list[EvidenceItem]:
             or article.findtext(".//Article/Journal/JournalIssue/PubDate/MedlineDate")
             or ""
         ).strip()[:4]
-        abstract_parts = [
-            "".join(el.itertext()).strip()
-            for el in article.findall(".//Article/Abstract/AbstractText")
-        ]
+        sections = article.findall(".//Article/Abstract/AbstractText")
+        abstract_parts = ["".join(section.itertext()).strip() for section in sections]
+        passages = []
+        if title_el is not None and title:
+            passages.append(EvidencePassage(label="Article title", text=" ".join(title.split())[:1000]))
+        remaining = 16_000
+        for section, raw_text in zip(sections, abstract_parts, strict=True):
+            text = " ".join(raw_text.split())[:min(6000, remaining)]
+            if text:
+                heading = section.get("Label") or section.get("NlmCategory") or ""
+                label = f"Abstract: {' '.join(heading.split())[:120]}" if heading.strip() else "Abstract"
+                passages.append(EvidencePassage(label=label, text=text))
+                remaining -= len(text)
+            if remaining == 0 or len(passages) >= 25:
+                break
         abstract = " ".join(p for p in abstract_parts if p)
         snippet = abstract[:520] + ("..." if len(abstract) > 520 else "")
         items.append(
@@ -43,6 +54,7 @@ def parse_pubmed_xml(xml_text: str) -> list[EvidenceItem]:
                 summary=f"[{journal}, {year or 'n.d.'}] {snippet or 'No abstract available.'}",
                 url=f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/",
                 metadata={"pmid": pmid, "journal": journal, "year": year},
+                passages=passages,
             )
         )
     return items

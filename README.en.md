@@ -56,6 +56,14 @@ The workbench, Markdown export, and job detail API (`retrieval_log`) show the qu
 
 ---
 
+### Claim-level evidence review
+
+An independent model review pass checks factual statements against available source passages from the records each statement cites. These include retrieved PubMed abstracts, registry text, and original database fields. The review labels each statement as supported, contradicted, insufficient, or unverified. Supported and contradicted verdicts require a contiguous quote that matches the cited passage.
+
+The workbench and export show the report line, claim, evidence ID, excerpt, and source. Items that remain unresolved after revision send the report to review. This is model-assisted assessment of the retrieved excerpts under a fixed review budget. Historical reports retain the checks recorded at generation time.
+
+---
+
 ## Architecture & LangGraph State Machine
 
 ```mermaid
@@ -83,8 +91,8 @@ flowchart LR
 | `human_review` | **HITL pause gate** | Native LangGraph `interrupt()` resumed via `Command(resume=...)` |
 | `evidence_fanout` | Concurrent retrieval across OpenTargets, ChEMBL, PubMed, and ClinicalTrials.gov | `asyncio.gather` + per-source **18s** timeout guard + exact duplicate removal that preserves distinct measurements for each compound |
 | `synthesis_agent` | Generates a 6-section Markdown due-diligence dossier | Grounded strictly to the retrieved catalog; explicitly discloses missing/failed sources |
-| `critic_auditor` | Checks `[ENSG/CHEMBL/PMID/NCT]` IDs, citation coverage, and explicit phase and status for single-trial references | Compares those trial fields with the retrieved record and routes conflicts to revision |
-| `revision_agent` | Revises reports with invalid references, uncited lines, or trial field conflicts | Bounded to 1 targeted self-repair loop before final audit |
+| `critic_auditor` | Checks citation IDs, citation coverage, explicit trial fields and claim-level evidence | Uses model-assisted assessment with exact excerpt matching against the cited source |
+| `revision_agent` | Revises reports with invalid references, uncited lines, or evidence gaps and conflicts | Bounded to 1 targeted self-repair loop before final audit |
 
 ---
 

@@ -15,6 +15,11 @@ def utc_now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
+class EvidencePassage(BaseModel):
+    label: str
+    text: str
+
+
 class EvidenceItem(BaseModel):
     evidence_id: str = Field(
         ...,
@@ -25,6 +30,7 @@ class EvidenceItem(BaseModel):
     summary: str
     url: str = ""
     metadata: dict[str, Any] = Field(default_factory=dict)
+    passages: list[EvidencePassage] = Field(default_factory=list)
 
 
 class TargetResolution(BaseModel):
@@ -63,6 +69,23 @@ class RetrievalAttempt(BaseModel):
     evidence_ids: list[str] = Field(default_factory=list)
 
 
+class ClaimQuote(BaseModel):
+    evidence_id: str
+    source: SourceName
+    label: str
+    quote: str
+    url: str = ""
+
+
+class ClaimCheck(BaseModel):
+    line_number: int
+    claim: str
+    citations: list[str] = Field(default_factory=list)
+    status: Literal["supported", "contradicted", "insufficient", "unverified"]
+    reason: str = ""
+    quotes: list[ClaimQuote] = Field(default_factory=list)
+
+
 class CitationAudit(BaseModel):
     total_citations: int = 0
     verified_citations: int = 0
@@ -70,6 +93,7 @@ class CitationAudit(BaseModel):
     cited_ids: list[str] = Field(default_factory=list)
     unsupported_claims: list[str] = Field(default_factory=list)
     trial_fact_conflicts: list[str] = Field(default_factory=list)
+    claim_checks: list[ClaimCheck] = Field(default_factory=list)
     total_claims: int = 0
     grounded_claims: int = 0
     citation_precision: float = 0.0

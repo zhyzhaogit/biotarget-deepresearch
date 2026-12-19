@@ -142,8 +142,16 @@
     }
     .ev-item .ev-head { display: flex; justify-content: space-between; gap: 8px; font-weight: 600; color: var(--navy); }
     .ev-item .ev-summary { color: #475569; margin-top: 4px; font-size: 12px; }
+    .claim-audit,
     .retrieval-log { margin-top: 14px; font-size: 12.5px; }
+    .claim-audit summary,
     .retrieval-log summary { cursor: pointer; color: var(--navy); font-weight: 700; margin-bottom: 8px; }
+    .claim-audit .ev-item { overflow-wrap: anywhere; }
+    .claim-audit figure { margin: 8px 0 0; }
+    .claim-audit blockquote {
+      margin: 4px 0 0; padding: 6px 10px; border-left: 3px solid var(--border);
+      background: #f8fafc; white-space: pre-wrap;
+    }
     .retrieval-log code { overflow-wrap: anywhere; }
     .job-row {
       padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 7px;
@@ -256,6 +264,10 @@
         </div>
         <div id="auditNotice" class="notice hidden"></div>
         <div class="report-box" id="reportBox"></div>
+        <details class="claim-audit" id="claimAuditDetails">
+          <summary id="claimAuditSummary">逐条论断证据核查</summary>
+          <div id="claimAuditList"></div>
+        </details>
         <details class="retrieval-log hidden" id="retrievalDetails">
           <summary>按研究问题查看检索记录</summary>
           <div id="retrievalList"></div>
@@ -516,6 +528,45 @@ function renderRetrievalLog(attempts, evidenceMap) {
   }).join("");
 }
 
+function renderClaimAudit(checks) {
+  const statuses = {
+    supported: ["原文支持", "completed"],
+    contradicted: ["原文冲突", "failed"],
+    insufficient: ["证据不足", "needs_review"],
+    unverified: ["未核查", "needs_review"],
+  };
+  const supported = checks.filter(check => check.status === "supported").length;
+  document.getElementById("claimAuditSummary").textContent = checks.length
+    ? `逐条论断证据核查 · ${supported}/${checks.length} 条获原文支持`
+    : "逐条论断证据核查 · 无记录";
+  document.getElementById("claimAuditList").innerHTML = !checks.length
+    ? '<p class="ev-summary">此报告未记录逐条论断的原文核查。</p>'
+    : '<p class="ev-summary">模型辅助核查，依据本次检索保留的原文片段与结构化字段。</p>' + checks.map(check => {
+      const [label, tone] = statuses[check.status] || statuses.unverified;
+      const citations = (check.citations || []).join("、");
+      const excerpts = (check.quotes || []).map(excerpt => {
+        const id = escapeHtml(excerpt.evidence_id);
+        const source = /^https?:\/\/[^\s<>\\]+$/i.test(excerpt.url)
+          ? `<a href="${escapeHtml(excerpt.url)}" target="_blank" rel="noopener noreferrer">${id}</a>`
+          : id;
+        return `<figure>
+          <figcaption class="ev-summary">${source} · ${escapeHtml(excerpt.source)} · ${escapeHtml(excerpt.label)}</figcaption>
+          <blockquote>${escapeHtml(excerpt.quote)}</blockquote>
+        </figure>`;
+      }).join("");
+      return `<div class="ev-item">
+        <div class="ev-head">
+          <span>报告第 ${escapeHtml(check.line_number)} 行</span>
+          <span class="status-dot st-${tone}">${label}</span>
+        </div>
+        <div>${escapeHtml(check.claim)}</div>
+        <div class="ev-summary">引用 ${escapeHtml(citations || "无")}</div>
+        ${check.reason ? `<div class="ev-summary">${escapeHtml(check.reason)}</div>` : ""}
+        ${excerpts}
+      </div>`;
+    }).join("");
+}
+
 function renderJob(job) {
   currentJob = job;
   document.getElementById("emptyState").classList.add("hidden");
@@ -573,6 +624,7 @@ function renderJob(job) {
       evMap.set(evidence.evidence_id, matches);
     }
     document.getElementById("reportBox").innerHTML = renderMarkdownWithCitations(job.report_markdown, evMap);
+    renderClaimAudit(audit.claim_checks || []);
     renderRetrievalLog(job.retrieval_log || [], evMap);
   }
   renderEvidence(job.evidence || []);

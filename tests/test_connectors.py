@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import httpx
 
@@ -27,7 +28,7 @@ def test_parse_opentargets_detail():
                 "tractability": [{"label": "Approved Drug", "modality": "SM", "value": True}],
                 "safetyLiabilities": [{"event": "Skin toxicity", "effects": []}],
                 "associatedDiseases": {
-                    "rows": [{"score": 0.91, "disease": {"id": "EFO_0003060", "name": "non-small cell lung carcinoma"}}]
+                    "rows": [{"score": 0.91234, "disease": {"id": "EFO_0003060", "name": "non-small cell lung carcinoma"}}]
                 },
                 "drugAndClinicalCandidates": {
                     "count": 2,
@@ -55,6 +56,13 @@ def test_parse_opentargets_detail():
     assert res.known_drugs[0]["drug_id"] == "CHEMBL3353410"
     assert res.known_drugs[0]["phase"] == "APPROVAL"
     assert {e.evidence_id for e in items} == {"ENSG00000146648", "CHEMBL3353410", "CHEMBL3544983"}
+    target_sections = {p.label: json.loads(p.text) for p in items[0].passages}
+    assert target_sections["Open Targets target fields"]["approvedSymbol"] == "EGFR"
+    assert target_sections["Open Targets disease associations"][0]["score"] == 0.91234
+    drug_row = json.loads(items[1].passages[0].text)
+    assert drug_row["drug"]["drugType"] == "Small molecule"
+    assert drug_row["maxClinicalStage"] == "APPROVAL"
+    assert "mechanism" not in drug_row and "status" not in drug_row
 
 
 def test_parse_chembl_target_and_activities_normalization():
@@ -94,6 +102,10 @@ def test_parse_chembl_target_and_activities_normalization():
     items = parse_chembl_activities("CHEMBL203", "EGFR", act_payload)
     assert [i.evidence_id for i in items] == ["CHEMBL3353410", "CHEMBL999"]
     assert items[1].metadata["value_nm"] == 500.0
+    raw = json.loads(items[1].passages[0].text)
+    assert raw["standard_value"] == "0.5" and raw["standard_units"] == "uM"
+    assert raw["standard_type"] == "IC50" and raw["standard_relation"] == "="
+    assert "value_nm" not in raw
 
 
 def test_parse_chembl_activities_retains_distinct_measurements():
@@ -111,6 +123,9 @@ def test_parse_chembl_activities_retains_distinct_measurements():
 
     assert [item.evidence_id for item in items] == ["CHEMBL100", "CHEMBL100"]
     assert [item.metadata["activity_id"] for item in items] == [101, 102]
+    raw = [json.loads(item.passages[0].text) for item in items]
+    assert [fields["activity_id"] for fields in raw] == [101, 102]
+    assert all("standard_relation" not in fields for fields in raw)
 
 
 def test_parse_chembl_activities_deduplicates_legacy_measurements_before_limit():
@@ -148,6 +163,7 @@ def test_parse_pubmed_and_clinicaltrials():
             {
                 "protocolSection": {
                     "identificationModule": {"nctId": "NCT05123456", "briefTitle": "EGFR ADC Study"},
+                    "descriptionModule": {"briefSummary": "This study\n  aims to evaluate a candidate."},
                     "statusModule": {"overallStatus": "RECRUITING"},
                     "designModule": {"phases": ["PHASE2"]},
                     "conditionsModule": {"conditions": ["NSCLC"]},
@@ -159,6 +175,49 @@ def test_parse_pubmed_and_clinicaltrials():
     }
     ct = parse_clinical_trials_json(ct_payload)
     assert len(ct) == 1 and ct[0].evidence_id == "NCT05123456"
+    passages = {p.label: p.text for p in ct[0].passages}
+    assert passages["Registry title"] == "EGFR ADC Study"
+    assert passages["Registry brief summary"] == "This study aims to evaluate a candidate."
+    fields = json.loads(passages["Registry protocol fields"])
+    assert fields["overallStatus"] == "RECRUITING"
+    assert fields["phases"] == ["PHASE2"]
+    assert fields["conditions"] == ["NSCLC"]
+    assert fields["interventions"] == [{"type": "DRUG", "name": "BL-B01D1"}]
+
+
+def test_pubmed_preserves_structured_abstract_beyond_summary_and_handles_empty_record():
+    long_background = "The background is documented. " * 200
+    xml = f"""<PubmedArticleSet>
+      <PubmedArticle>
+        <MedlineCitation>
+          <PMID>38123456</PMID>
+          <Article>
+            <ArticleTitle><i>EGFR</i> in NSCLC</ArticleTitle>
+            <Abstract>
+              <AbstractText Label="BACKGROUND">{long_background}</AbstractText>
+              <AbstractText NlmCategory="RESULTS">We measured   the marker in <b>42</b> samples.</AbstractText>
+              <AbstractText Label="EMPTY"> </AbstractText>
+            </Abstract>
+          </Article>
+        </MedlineCitation>
+      </PubmedArticle>
+      <PubmedArticle><MedlineCitation><PMID>38123457</PMID></MedlineCitation></PubmedArticle>
+    </PubmedArticleSet>"""
+    complete, empty = parse_pubmed_xml(xml)
+    assert "42 samples" not in complete.summary
+    assert [(p.label, p.text) for p in complete.passages if p.label != "Abstract: BACKGROUND"] == [
+        ("Article title", "EGFR in NSCLC"),
+        ("Abstract: RESULTS", "We measured the marker in 42 samples."),
+    ]
+    assert len(complete.passages[1].text) <= 6000
+    assert empty.passages == []
+
+
+def test_registry_does_not_turn_defaults_into_observed_fields():
+    sparse = {"studies": [{"protocolSection": {"identificationModule": {"nctId": "NCT05123456"}}}]}
+    trial, = parse_clinical_trials_json(sparse)
+    assert "UNKNOWN" in trial.summary and "N/A" in trial.summary
+    assert trial.passages == []
 
 
 async def test_aggregator_dedups_and_isolates_source_errors(monkeypatch):

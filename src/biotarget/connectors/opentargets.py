@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import httpx
 
 from biotarget.connectors.http_client import create_async_client, request_with_retry
-from biotarget.schemas import EvidenceItem, TargetResolution
+from biotarget.schemas import EvidenceItem, EvidencePassage, TargetResolution
 
 OPENTARGETS_GRAPHQL_URL = "https://api.platform.opentargets.org/api/v4/graphql"
 
@@ -91,6 +92,17 @@ def _normalize_target_symbol(symbol: str) -> str:
     return aliases.get(cleaned, cleaned)
 
 
+def _source_fields(record: dict[str, Any], *keys: str) -> dict[str, Any]:
+    fields = {}
+    for key in keys:
+        value = record.get(key)
+        if isinstance(value, str):
+            value = " ".join(value.split())[:400]
+        if value is not None and value != "":
+            fields[key] = value
+    return fields
+
+
 def parse_opentargets_detail(query_symbol: str, payload: dict[str, Any]) -> tuple[TargetResolution, list[EvidenceItem]]:
     """Parse OpenTargets GraphQL `target` response into structured metadata + EvidenceItems."""
     target = (payload.get("data") or {}).get("target") or {}
@@ -135,6 +147,7 @@ def parse_opentargets_detail(query_symbol: str, payload: dict[str, Any]) -> tupl
 
     known_drugs = []
     seen_drugs: set[str] = set()
+    source_drug_rows: dict[str, dict[str, Any]] = {}
     dc_rows = ((target.get("drugAndClinicalCandidates") or {}).get("rows") or [])
     if dc_rows:
         candidates = []
@@ -144,6 +157,7 @@ def parse_opentargets_detail(query_symbol: str, payload: dict[str, Any]) -> tupl
             if not drug_id or drug_id in seen_drugs:
                 continue
             seen_drugs.add(drug_id)
+            source_drug_rows[drug_id] = row
             stage = str(row.get("maxClinicalStage") or "UNKNOWN")
             disease_names: list[str] = []
             for d_entry in (row.get("diseases") or []):
@@ -174,6 +188,7 @@ def parse_opentargets_detail(query_symbol: str, payload: dict[str, Any]) -> tupl
             if not drug_id or drug_id in seen_drugs:
                 continue
             seen_drugs.add(drug_id)
+            source_drug_rows[drug_id] = row
             known_drugs.append(
                 {
                     "drug_id": drug_id,
@@ -209,6 +224,23 @@ def parse_opentargets_detail(query_symbol: str, payload: dict[str, Any]) -> tupl
         disease_str = "; ".join(f"{d['name']} (score={d['score']})" for d in top_diseases[:5]) or "None reported"
         tract_str = ", ".join(tractability[:6]) or "No confirmed tractability flags"
         safety_str = "; ".join(safety_liabilities[:4]) or "No major liability events listed"
+        source_sections = {
+            "Open Targets target fields": _source_fields(target, "approvedSymbol", "approvedName", "biotype"),
+            "Open Targets disease associations": [
+                {"disease": _source_fields(row["disease"], "id", "name"), **_source_fields(row, "score")}
+                for row in ((target.get("associatedDiseases") or {}).get("rows") or [])[:8]
+                if row.get("disease")
+            ],
+            "Open Targets tractability flags": [
+                _source_fields(row, "modality", "label", "value")
+                for row in (target.get("tractability") or [])[:10]
+            ],
+            "Open Targets recorded safety events": [
+                _source_fields(row, "event")
+                for row in (target.get("safetyLiabilities") or [])[:6]
+                if row.get("event")
+            ],
+        }
         evidence.append(
             EvidenceItem(
                 evidence_id=ensembl_id,
@@ -227,10 +259,31 @@ def parse_opentargets_detail(query_symbol: str, payload: dict[str, Any]) -> tupl
                     "tractability": tractability[:8],
                     "safety_liabilities": safety_liabilities[:5],
                 },
+                passages=[
+                    EvidencePassage(label=label, text=json.dumps(fields, ensure_ascii=False))
+                    for label, fields in source_sections.items() if fields
+                ],
             )
         )
 
     for drug in known_drugs[:6]:
+        row = source_drug_rows[drug["drug_id"]]
+        if dc_rows:
+            fields = {
+                **_source_fields(row, "id", "maxClinicalStage"),
+                "drug": _source_fields(row["drug"], "id", "name", "drugType"),
+                "diseases": [
+                    _source_fields(entry["disease"], "name")
+                    for entry in (row.get("diseases") or [])[:6] if entry and entry.get("disease")
+                ],
+            }
+            label = "Open Targets candidate fields"
+        else:
+            fields = {
+                **_source_fields(row, "drugId", "prefName", "phase", "status", "mechanismOfAction"),
+                "disease": _source_fields(row.get("disease") or {}, "name"),
+            }
+            label = "Open Targets drug fields"
         evidence.append(
             EvidenceItem(
                 evidence_id=drug["drug_id"],
@@ -242,6 +295,7 @@ def parse_opentargets_detail(query_symbol: str, payload: dict[str, Any]) -> tupl
                 ),
                 url=f"https://platform.opentargets.org/drug/{drug['drug_id']}",
                 metadata=drug,
+                passages=[EvidencePassage(label=label, text=json.dumps(fields, ensure_ascii=False))],
             )
         )
 

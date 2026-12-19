@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import httpx
 
 from biotarget.connectors.http_client import create_async_client, request_with_retry
-from biotarget.schemas import EvidenceItem
+from biotarget.schemas import EvidenceItem, EvidencePassage
 
 CLINICAL_TRIALS_URL = "https://clinicaltrials.gov/api/v2/studies"
 
@@ -27,7 +28,8 @@ def parse_clinical_trials_json(payload: dict[str, Any]) -> list[EvidenceItem]:
         nct_id = (ident.get("nctId") or "").strip()
         if not nct_id:
             continue
-        title = (ident.get("briefTitle") or ident.get("officialTitle") or "Untitled Study").strip()
+        original_title = ident.get("briefTitle") or ident.get("officialTitle") or ""
+        title = (original_title or "Untitled Study").strip()
         status = (status_mod.get("overallStatus") or "UNKNOWN").strip()
         phases = design.get("phases") or []
         conditions = cond_mod.get("conditions") or []
@@ -44,6 +46,26 @@ def parse_clinical_trials_json(payload: dict[str, Any]) -> list[EvidenceItem]:
             f"Interventions: {', '.join(interventions[:4]) or 'N/A'}. "
             f"Sponsor: {sponsor or 'N/A'}."
         )
+        passages = []
+        if original_title.strip():
+            passages.append(EvidencePassage(label="Registry title", text=" ".join(original_title.split())[:1000]))
+        fields = {
+            "overallStatus": status_mod.get("overallStatus"),
+            "phases": phases,
+            "conditions": [" ".join(condition.split())[:240] for condition in conditions[:5]],
+            "interventions": [
+                {key: " ".join(iv[key].split())[:240] for key in ("type", "name") if iv.get(key)}
+                for iv in (arms_mod.get("interventions") or [])[:5]
+                if iv.get("name")
+            ],
+            "leadSponsorName": sponsor[:240],
+        }
+        fields = {key: value for key, value in fields.items() if value}
+        if fields:
+            passages.append(EvidencePassage(label="Registry protocol fields", text=json.dumps(fields, ensure_ascii=False)))
+        brief_summary = ((proto.get("descriptionModule") or {}).get("briefSummary") or "").strip()
+        if brief_summary:
+            passages.append(EvidencePassage(label="Registry brief summary", text=" ".join(brief_summary.split())[:6000]))
         items.append(
             EvidenceItem(
                 evidence_id=nct_id,
@@ -59,6 +81,7 @@ def parse_clinical_trials_json(payload: dict[str, Any]) -> list[EvidenceItem]:
                     "interventions": interventions[:5],
                     "sponsor": sponsor,
                 },
+                passages=passages,
             )
         )
     return items

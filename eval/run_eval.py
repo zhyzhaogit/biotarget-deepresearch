@@ -13,9 +13,15 @@ from biotarget.auditor import audit_report
 from biotarget.config import get_settings
 from biotarget.graph import build_research_graph, make_resume_command
 from biotarget.llm import LLMClient
-from biotarget.schemas import EvidenceItem, TargetResolution
+from biotarget.schemas import EvidenceItem, EvidencePassage, TargetResolution
 
 EVAL_TARGETS_PATH = Path(__file__).parent / "targets_20.json"
+_OFFLINE_CLAIMS = {
+    "opentargets": "The target profile lists a disease association.",
+    "chembl": "The biochemical record reports IC50 of 12 nM.",
+    "clinicaltrials": "The Phase 2 study is recruiting.",
+    "pubmed": "The abstract describes resistance in an oncology study.",
+}
 
 
 class _OfflineDeterministicLLM:
@@ -28,6 +34,23 @@ class _OfflineDeterministicLLM:
         return True
 
     async def complete_json(self, system_prompt: str, user_prompt: str, *, max_tokens: int = 1200):
+        if user_prompt.startswith("{"):
+            payload = json.loads(user_prompt)
+            checks = []
+            for claim in payload["claims"]:
+                refs = claim["refs"]
+                quoted = [
+                    {"ref": ref, "quote": payload["passages"][ref]["text"]}
+                    for ref in refs
+                    if payload["passages"][ref]["text"].rstrip(".").casefold() in claim["claim"].casefold()
+                ]
+                checks.append({
+                    "claim_id": claim["claim_id"],
+                    "status": "supported" if quoted else "insufficient",
+                    "reason": "Fixture text comparison",
+                    "quotes": quoted[:1],
+                })
+            return {"checks": checks}, {"prompt_tokens": 120, "completion_tokens": 80, "total_tokens": 200}
         return (
             {
                 "focus_indications": ["oncology"],
@@ -50,36 +73,21 @@ class _OfflineDeterministicLLM:
         nct = next((i for i in valid_ids if i.startswith("NCT")), ensg)
         pmid = next((i for i in valid_ids if i.startswith("PMID:")), ensg)
 
+        valid = "## 1. Executive Summary\n" + "".join(
+            f"- {claim.removesuffix('.')} [{eid}].\n"
+            for claim, eid in zip(_OFFLINE_CLAIMS.values(), (ensg, chem, nct, pmid), strict=True)
+        )
+        usage = {"prompt_tokens": 180, "completion_tokens": 100, "total_tokens": 280}
         if "AUDIT FINDINGS:" in user_prompt:
-            # Repair pass removes fabricated IDs and grounds every claim
-            return (
-                "## 1. Executive Summary\n"
-                f"- Target profile confirms druggability and disease linkage [{ensg}].\n"
-                f"- Lead bioactive evidence supports chemical tractability [{chem}].\n"
-                f"- Active clinical investigation validates translational interest [{nct}].\n"
-                f"- Recent literature highlights biomarker and resistance insights [{pmid}].\n",
-                {"prompt_tokens": 200, "completion_tokens": 120, "total_tokens": 320},
-            )
+            return valid, usage
 
         self._draft_calls += 1
-        # Inject adversarial hallucinations on every 4th target to verify 100% interception & repair
         if self._draft_calls % 4 == 0:
-            return (
-                "## 1. Executive Summary\n"
-                f"- Target profile confirms oncology relevance [{ensg}] [PMID:99999999].\n"
-                "- Uncited speculative claim about phase 4 outcomes without evidence.\n"
-                f"- Active clinical trial references fabricated ID [NCT99999999] [{chem}].\n",
-                {"prompt_tokens": 180, "completion_tokens": 100, "total_tokens": 280},
-            )
-
-        return (
-            "## 1. Executive Summary\n"
-            f"- OpenTargets confirms disease association and target tractability [{ensg}].\n"
-            f"- ChEMBL reports potent biochemical activity records [{chem}].\n"
-            f"- ClinicalTrials.gov documents active interventional development [{nct}].\n"
-            f"- PubMed summarizes peer-reviewed translational evidence [{pmid}].\n",
-            {"prompt_tokens": 180, "completion_tokens": 100, "total_tokens": 280},
-        )
+            if self._draft_calls % 8 == 0:
+                # Real ID with the wrong value. The ID check alone would pass this draft.
+                return valid.replace("12 nM", "99 nM"), usage
+            return valid + "- This additional claim references a fabricated trial [NCT99999999].\n", usage
+        return valid, usage
 
 
 def _make_fixture_evidence(symbol: str, ensembl_id: str, indication: str) -> tuple[TargetResolution, list[EvidenceItem]]:
@@ -99,6 +107,8 @@ def _make_fixture_evidence(symbol: str, ensembl_id: str, indication: str) -> tup
         EvidenceItem(evidence_id="NCT05123456", source="clinicaltrials", title=f"Phase 2 {symbol} study", summary=f"Recruiting in {indication}."),
         EvidenceItem(evidence_id="PMID:38123456", source="pubmed", title=f"{symbol} resistance review", summary="Peer-reviewed oncology study."),
     ]
+    for item in items:
+        item.passages = [EvidencePassage(label="Offline fixture source", text=_OFFLINE_CLAIMS[item.source])]
     return res, items
 
 
