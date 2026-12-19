@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 import uuid
 from collections import Counter
@@ -23,6 +24,7 @@ from biotarget.schemas import (
     JobRecord,
     PlanApprovalRequest,
     ResearchPlan,
+    RetrievalAttempt,
     TargetResolution,
     TokenUsage,
 )
@@ -38,6 +40,8 @@ def _sync_record_from_state(record: JobRecord, state: dict[str, Any]) -> JobReco
         record.plan = ResearchPlan.model_validate(state["plan"])
     if state.get("evidence"):
         record.evidence = [EvidenceItem.model_validate(e) for e in state["evidence"]]
+    if "retrieval_log" in state:
+        record.retrieval_log = [RetrievalAttempt.model_validate(attempt) for attempt in state["retrieval_log"]]
     if state.get("report_markdown") is not None:
         record.report_markdown = state.get("report_markdown", "")
     if state.get("audit"):
@@ -49,6 +53,27 @@ def _sync_record_from_state(record: JobRecord, state: dict[str, Any]) -> JobReco
     record.source_errors = state.get("source_errors") or record.source_errors
     record.current_stage = state.get("current_stage", record.current_stage)
     return record
+
+
+def _retrieval_appendix(attempts: list[RetrievalAttempt]) -> str:
+    if not attempts:
+        return ""
+
+    def markdown_text(value: str) -> str:
+        return re.sub(r"([\\`*_\[\]<>|])", r"\\\1", " ".join(value.split()))
+
+    lines = ["\n\n---\n\n## Retrieval Log\n", "Retrieved records are candidates for review.\n"]
+    for attempt in attempts:
+        condition = f"; condition: {markdown_text(attempt.condition)}" if attempt.condition else ""
+        ids = ", ".join(markdown_text(eid) for eid in attempt.evidence_ids) or "none"
+        question = markdown_text(attempt.question or "Baseline target search")
+        reused = " (reused query result)" if attempt.reused else ""
+        lines.append(
+            f"- **{question}** · {attempt.source} · {attempt.stage} · {attempt.status}{reused}\n"
+            f"  - Query: {markdown_text(attempt.query)}{condition}\n"
+            f"  - Retrieved: {attempt.returned_count}; retained IDs: {ids}"
+        )
+    return "\n".join(lines) + "\n"
 
 
 def create_app(
@@ -235,12 +260,7 @@ def create_app(
         start = t0 or time.perf_counter()
         prior_elapsed = record.latency_seconds if t0 is None else 0.0
         merged_plan = (record.plan.model_dump() if record.plan else {})
-        for key in ("focus_indications", "research_questions", "modalities", "search_terms"):
-            val = getattr(approval, key)
-            if val:
-                merged_plan[key] = val
-        if approval.reviewer_notes:
-            merged_plan["reviewer_notes"] = approval.reviewer_notes
+        merged_plan.update(approval.model_dump(exclude_unset=True))
 
         record.status = "running"
         record.current_stage = "evidence_fanout"
@@ -303,7 +323,7 @@ def create_app(
             for e in record.evidence
         )
         return PlainTextResponse(
-            content=header + record.report_markdown + refs,
+            content=header + record.report_markdown + refs + _retrieval_appendix(record.retrieval_log),
             media_type="text/markdown; charset=utf-8",
             headers={
                 "Content-Disposition": f'attachment; filename="biotarget_{record.target_symbol}_{job_id}.md"'

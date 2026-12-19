@@ -48,6 +48,12 @@ Executed end-to-end against live `OpenTargets + PubMed + ClinicalTrials.gov + gp
 
 ![Completed Dossier & Citation Audit Dashboard](docs/images/ui_dossier_audit.png)
 
+### Retrieval from an approved plan
+
+After approval, PubMed and ClinicalTrials.gov build queries for up to five research questions using the indications, search terms, and drug modalities in the plan. If an initial query returns no records and can be broadened, each source tries at most one follow-up per question and keeps the target, indication, and core topic. Recruitment uses text search. Check the registry record for the trial's actual status.
+
+The workbench, Markdown export, and job detail API (`retrieval_log`) show the queries, initial and follow-up outcomes, returned counts, and evidence IDs retained in the catalog. The log distinguishes empty results, errors, timeouts, and exhausted source budgets. The retrieval stage allows up to 18 seconds per source.
+
 ---
 
 ## Architecture & LangGraph State Machine
@@ -184,6 +190,7 @@ biotarget-deepresearch/
 │   │   ├── pubmed.py          # NCBI E-utilities XML parser
 │   │   ├── clinicaltrials.py  # ClinicalTrials.gov API v2
 │   │   ├── http_client.py     # certifi SSL context & retry helper
+│   │   ├── search_plan.py     # Build PubMed and trial queries from approved questions
 │   │   └── aggregator.py      # asyncio.gather fan-out + 18s timeout guard + dedup
 │   ├── ui/index.html          # Single-page workbench (tables, citation pills & ?job= links)
 │   ├── graph.py               # LangGraph StateGraph (HITL interrupt/resume + repair loop)

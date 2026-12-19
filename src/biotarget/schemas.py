@@ -51,6 +51,18 @@ class ResearchPlan(BaseModel):
     reviewer_notes: str = ""
 
 
+class RetrievalAttempt(BaseModel):
+    source: Literal["pubmed", "clinicaltrials"]
+    question: str
+    query: str
+    condition: str = ""
+    stage: Literal["primary", "fallback"] = "primary"
+    status: Literal["results", "empty", "timeout", "error", "budget_exhausted"]
+    returned_count: int = 0
+    reused: bool = False
+    evidence_ids: list[str] = Field(default_factory=list)
+
+
 class CitationAudit(BaseModel):
     total_citations: int = 0
     verified_citations: int = 0
@@ -102,6 +114,7 @@ class JobRecord(BaseModel):
     target_info: TargetResolution | None = None
     plan: ResearchPlan | None = None
     evidence: list[EvidenceItem] = Field(default_factory=list)
+    retrieval_log: list[RetrievalAttempt] = Field(default_factory=list)
     report_markdown: str = ""
     audit: CitationAudit | None = None
     revision_count: int = 0

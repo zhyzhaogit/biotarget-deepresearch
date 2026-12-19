@@ -16,6 +16,7 @@ from biotarget.schemas import (
     EvidenceItem,
     JobRecord,
     ResearchPlan,
+    RetrievalAttempt,
     TargetResolution,
     TokenUsage,
     utc_now_iso,
@@ -47,6 +48,13 @@ class ResearchJobModel(Base):
     error: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[str] = mapped_column(String(64), default=utc_now_iso)
     updated_at: Mapped[str] = mapped_column(String(64), default=utc_now_iso)
+
+
+class JobRetrievalLogModel(Base):
+    __tablename__ = "job_retrieval_logs"
+
+    job_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    attempts_json: Mapped[str] = mapped_column(Text)
 
 
 class JobEventModel(Base):
@@ -94,7 +102,7 @@ class JobStore:
         Base.metadata.create_all(self.engine)
         self._session_factory = sessionmaker(bind=self.engine, expire_on_commit=False)
 
-    def _to_record(self, row: ResearchJobModel) -> JobRecord:
+    def _to_record(self, row: ResearchJobModel, retrieval_log: str = "[]") -> JobRecord:
         return JobRecord(
             job_id=row.job_id,
             target_symbol=row.target_symbol,
@@ -104,6 +112,7 @@ class JobStore:
             target_info=TargetResolution.model_validate_json(row.target_info_json) if row.target_info_json else None,
             plan=ResearchPlan.model_validate_json(row.plan_json) if row.plan_json else None,
             evidence=[EvidenceItem.model_validate(e) for e in json.loads(row.evidence_json or "[]")],
+            retrieval_log=[RetrievalAttempt.model_validate(attempt) for attempt in json.loads(retrieval_log)],
             report_markdown=row.report_markdown or "",
             audit=CitationAudit.model_validate_json(row.audit_json) if row.audit_json else None,
             revision_count=row.revision_count or 0,
@@ -139,13 +148,24 @@ class JobStore:
             row.latency_seconds = record.latency_seconds
             row.error = record.error
             row.updated_at = record.updated_at
+            retrieval = session.get(JobRetrievalLogModel, record.job_id)
+            if record.retrieval_log:
+                if retrieval is None:
+                    retrieval = JobRetrievalLogModel(job_id=record.job_id)
+                    session.add(retrieval)
+                retrieval.attempts_json = json.dumps([attempt.model_dump() for attempt in record.retrieval_log], ensure_ascii=False)
+            elif retrieval is not None:
+                session.delete(retrieval)
             session.commit()
         return record
 
     def get(self, job_id: str) -> JobRecord | None:
         with Session(self.engine) as session:
             row = session.get(ResearchJobModel, job_id)
-            return self._to_record(row) if row else None
+            if row is None:
+                return None
+            retrieval = session.get(JobRetrievalLogModel, job_id)
+            return self._to_record(row, retrieval.attempts_json if retrieval else "[]")
 
     def list_recent(self, limit: int = 20) -> list[JobRecord]:
         with Session(self.engine) as session:

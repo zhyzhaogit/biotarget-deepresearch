@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+
+import httpx
+
 from biotarget.config import Settings
 from biotarget.connectors.aggregator import gather_all_evidence
 from biotarget.connectors.chembl import parse_chembl_activities, parse_chembl_target
@@ -203,3 +207,152 @@ async def test_aggregator_dedups_and_isolates_source_errors(monkeypatch):
     assert len(items) == 5
     assert "pubmed" in errors
     assert set(timings.keys()) == {"opentargets", "chembl", "pubmed", "clinicaltrials"}
+
+
+def _stub_target_connectors(monkeypatch):
+    async def no_target_data(symbol, **kwargs):
+        return TargetResolution(query_symbol=symbol), []
+
+    monkeypatch.setattr("biotarget.connectors.aggregator.resolve_opentargets_target", no_target_data)
+    monkeypatch.setattr("biotarget.connectors.aggregator.fetch_chembl_evidence", no_target_data)
+
+
+async def test_approved_question_changes_queries_for_same_target(monkeypatch):
+    _stub_target_connectors(monkeypatch)
+    calls = []
+
+    async def fake_pubmed(query, **kwargs):
+        calls.append(("pubmed", query, ""))
+        return [EvidenceItem(evidence_id="PMID:38123456", source="pubmed", title=query, summary="sample")]
+
+    async def fake_trials(query, **kwargs):
+        calls.append(("clinicaltrials", query, kwargs["condition"]))
+        return [EvidenceItem(evidence_id="NCT05123456", source="clinicaltrials", title=query, summary="sample")]
+
+    monkeypatch.setattr("biotarget.connectors.aggregator.fetch_pubmed_articles", fake_pubmed)
+    monkeypatch.setattr("biotarget.connectors.aggregator.fetch_clinical_trials", fake_trials)
+    for question, topic in [
+        ("What drives drug resistance in EGFR?", "resistance"),
+        ("Does afatinib resistance require follow-up?", "afatinib"),
+        ("Which clinical trials are recruiting?", "recruit"),
+        ("有哪些正在招募的临床试验？", "recruit"),
+    ]:
+        trace = []
+        calls.clear()
+        await gather_all_evidence(
+            TargetResolution(query_symbol="EGFR", approved_symbol="EGFR"),
+            ResearchPlan(
+                target_symbol="EGFR",
+                focus_indications=["NSCLC", "lung adenocarcinoma"],
+                research_questions=[question],
+                search_terms=["osimertinib"],
+                modalities=["small molecule"],
+            ),
+            Settings(llm_api_key="test", _env_file=None),
+            retrieval_log=trace,
+        )
+        assert len(calls) == 2
+        for source, query, condition in calls:
+            assert "EGFR" in query and topic in query.casefold()
+            assert "NSCLC" in query + condition and "lung adenocarcinoma" in query + condition
+            assert "osimertinib" in query and "small molecule" in query
+            assert question not in query
+            attempt = next(attempt for attempt in trace if attempt.source == source)
+            assert attempt.query == query and attempt.condition == condition and attempt.question == question
+            assert attempt.status == "results" and attempt.returned_count == 1
+            assert len(attempt.evidence_ids) == 1
+
+
+async def test_trajectory_distinguishes_empty_timeout_and_bounded_fallback(monkeypatch):
+    _stub_target_connectors(monkeypatch)
+    calls = []
+
+    async def fake_pubmed(query, **kwargs):
+        calls.append(query)
+        if "recruit" in query.casefold():
+            raise httpx.ReadTimeout("Secret URL should be redacted")
+        return [
+            EvidenceItem(evidence_id="PMID:38123456", source="pubmed", title="article", summary="sample")
+        ] if "osimertinib" not in query else []
+
+    async def fake_trials(query, **kwargs):
+        return []
+
+    monkeypatch.setattr("biotarget.connectors.aggregator.fetch_pubmed_articles", fake_pubmed)
+    monkeypatch.setattr("biotarget.connectors.aggregator.fetch_clinical_trials", fake_trials)
+    trace = []
+    _, _, errors = await gather_all_evidence(
+        TargetResolution(query_symbol="EGFR"),
+        ResearchPlan(
+            target_symbol="EGFR",
+            focus_indications=["NSCLC"],
+            research_questions=["What drives resistance?", "Which trials are recruiting?"],
+            search_terms=["osimertinib"],
+        ),
+        Settings(llm_api_key="test", _env_file=None),
+        retrieval_log=trace,
+    )
+    pubmed = [attempt for attempt in trace if attempt.source == "pubmed"]
+    assert len(calls) == 3
+    assert [(attempt.stage, attempt.status) for attempt in pubmed] == [
+        ("primary", "empty"), ("primary", "timeout"), ("fallback", "results"),
+    ]
+    assert all("EGFR" in attempt.query and "NSCLC" in attempt.query for attempt in pubmed)
+    assert "resistance" in pubmed[-1].query
+    assert pubmed[-1].evidence_ids == ["PMID:38123456"]
+    assert "Secret" not in errors["pubmed"]
+    assert "clinicaltrials" not in errors
+
+
+async def test_source_budget_and_round_robin_evidence_limit(monkeypatch):
+    _stub_target_connectors(monkeypatch)
+    async def fake_pubmed(query, **kwargs):
+        await asyncio.sleep(1)
+        return []
+
+    async def fake_trials(query, **kwargs):
+        ids = ["NCT05123456", "NCT05123457"] if "resistance" in query else ["NCT05123458", "NCT05123459"]
+        return [EvidenceItem(evidence_id=i, source="clinicaltrials", title=query, summary="sample") for i in ids]
+
+    monkeypatch.setattr("biotarget.connectors.aggregator.fetch_pubmed_articles", fake_pubmed)
+    monkeypatch.setattr("biotarget.connectors.aggregator.fetch_clinical_trials", fake_trials)
+    trace = []
+    items, _, _ = await gather_all_evidence(
+        TargetResolution(query_symbol="EGFR"),
+        ResearchPlan(target_symbol="EGFR", research_questions=["resistance mechanisms", "recruiting trials"]),
+        Settings(llm_api_key="test", http_timeout_seconds=0.05, _env_file=None),
+        max_per_source=2,
+        retrieval_log=trace,
+    )
+    assert [item.evidence_id for item in items] == ["NCT05123456", "NCT05123458"]
+    assert [attempt.status for attempt in trace if attempt.source == "pubmed"] == ["timeout", "budget_exhausted"]
+    trials = [attempt for attempt in trace if attempt.source == "clinicaltrials"]
+    assert [attempt.returned_count for attempt in trials] == [2, 2]
+    assert [attempt.evidence_ids for attempt in trials] == [["NCT05123456"], ["NCT05123458"]]
+
+
+async def test_reuses_identical_queries_without_losing_question_links(monkeypatch):
+    _stub_target_connectors(monkeypatch)
+    calls = []
+
+    async def empty_search(query, **kwargs):
+        calls.append(query)
+        return []
+
+    monkeypatch.setattr("biotarget.connectors.aggregator.fetch_pubmed_articles", empty_search)
+    monkeypatch.setattr("biotarget.connectors.aggregator.fetch_clinical_trials", empty_search)
+    trace = []
+    await gather_all_evidence(
+        TargetResolution(query_symbol="EGFR"),
+        ResearchPlan(target_symbol="EGFR", research_questions=["Safety", "Safety studies"]),
+        Settings(llm_api_key="test", _env_file=None),
+        retrieval_log=trace,
+    )
+
+    assert len(calls) == 2
+    assert all("safety" in query.lower() for query in calls)
+    for source in ("pubmed", "clinicaltrials"):
+        attempts = [attempt for attempt in trace if attempt.source == source]
+        assert [attempt.question for attempt in attempts] == ["Safety", "Safety studies"]
+        assert [attempt.reused for attempt in attempts] == [False, True]
+        assert all(attempt.status == "empty" and attempt.stage == "primary" for attempt in attempts)

@@ -48,6 +48,12 @@
 
 ![Completed Dossier & Citation Audit Dashboard](docs/images/ui_dossier_audit.png)
 
+### 按获批提纲检索
+
+确认提纲后，PubMed 和 ClinicalTrials.gov 按最多 5 个研究问题生成查询，纳入适应症、关键词和药物模态。首查无结果且查询还能放宽时，单个问题在每个来源最多补查一次，保留靶点、适应症与核心主题。招募主题以文本检索，具体状态以注册记录为准。
+
+工作台和 Markdown 导出显示查询、首查或补查、返回条数及实际纳入的证据 ID，并区分无匹配、查询失败、超时和预算耗尽。任务详情 API 通过 `retrieval_log` 返回同一记录。每个来源在检索阶段最多使用 18 秒。
+
 ---
 
 ## 架构与 LangGraph 状态机
@@ -184,6 +190,7 @@ biotarget-deepresearch/
 │   │   ├── pubmed.py          # NCBI E-utilities XML 解析
 │   │   ├── clinicaltrials.py  # ClinicalTrials.gov API v2
 │   │   ├── http_client.py     # certifi SSL 上下文与重试封装
+│   │   ├── search_plan.py     # 从获批问题构建 PubMed 和临床试验查询
 │   │   └── aggregator.py      # asyncio.gather 并发扇出 + 18s 超时隔离 + 去重
 │   ├── ui/index.html          # 单页深研工作台（含表格/引用徽章渲染与 ?job= 直达）
 │   ├── graph.py               # LangGraph StateGraph（HITL 中断/恢复 + 核查修复环）

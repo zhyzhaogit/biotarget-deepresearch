@@ -142,6 +142,9 @@
     }
     .ev-item .ev-head { display: flex; justify-content: space-between; gap: 8px; font-weight: 600; color: var(--navy); }
     .ev-item .ev-summary { color: #475569; margin-top: 4px; font-size: 12px; }
+    .retrieval-log { margin-top: 14px; font-size: 12.5px; }
+    .retrieval-log summary { cursor: pointer; color: var(--navy); font-weight: 700; margin-bottom: 8px; }
+    .retrieval-log code { overflow-wrap: anywhere; }
     .job-row {
       padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 7px;
       cursor: pointer; display: flex; justify-content: space-between; align-items: center; font-size: 12.5px;
@@ -228,10 +231,12 @@
         <div id="targetSummary" style="font-size:12.5px;color:#334155;margin-bottom:8px;"></div>
         <label for="planInds">聚焦适应症（每行一个）</label>
         <textarea id="planInds"></textarea>
-        <label for="planQs">核心调研问题（每行一个）</label>
+        <label for="planQs">核心调研问题（每行一个，最多 5 个）</label>
         <textarea id="planQs" style="min-height:92px;"></textarea>
         <label for="planMods">关注药物模态（逗号分隔）</label>
         <input id="planMods" type="text" />
+        <label for="planTerms">检索关键词（建议英文，每行一个）</label>
+        <textarea id="planTerms"></textarea>
         <label for="planNotes">人工审阅备注（会直接注入报告生成 Agent）</label>
         <input id="planNotes" type="text" placeholder="如：重点关注三代 TKI 耐药后联合方案及 ADC 临床进展" />
         <div style="margin-top:12px;display:flex;gap:10px;align-items:center;">
@@ -251,6 +256,10 @@
         </div>
         <div id="auditNotice" class="notice hidden"></div>
         <div class="report-box" id="reportBox"></div>
+        <details class="retrieval-log hidden" id="retrievalDetails">
+          <summary>按研究问题查看检索记录</summary>
+          <div id="retrievalList"></div>
+        </details>
       </div>
     </div>
 
@@ -374,6 +383,7 @@ async function approvePlan() {
     focus_indications: document.getElementById("planInds").value.split("\n").map(s => s.trim()).filter(Boolean),
     research_questions: document.getElementById("planQs").value.split("\n").map(s => s.trim()).filter(Boolean),
     modalities: document.getElementById("planMods").value.split(/[,，]/).map(s => s.trim()).filter(Boolean),
+    search_terms: document.getElementById("planTerms").value.split("\n").map(s => s.trim()).filter(Boolean),
     reviewer_notes: document.getElementById("planNotes").value.trim(),
   };
 
@@ -480,6 +490,32 @@ function renderEvidence(items) {
   `).join("");
 }
 
+function renderRetrievalLog(attempts, evidenceMap) {
+  const details = document.getElementById("retrievalDetails");
+  details.classList.toggle("hidden", !attempts.length);
+  const sources = { pubmed: "PubMed", clinicaltrials: "ClinicalTrials.gov" };
+  const statuses = {
+    results: "返回记录",
+    empty: "无匹配记录",
+    timeout: "查询超时",
+    error: "查询失败",
+    budget_exhausted: "超出时间预算",
+  };
+  document.getElementById("retrievalList").innerHTML = attempts.map(attempt => {
+    const ids = attempt.evidence_ids.map(id => `[${id}]`).join(" ");
+    const condition = attempt.condition ? ` · 适应症 <code>${escapeHtml(attempt.condition)}</code>` : "";
+    return `<div class="ev-item">
+      <div class="ev-head">
+        <span>${escapeHtml(attempt.question || "靶点基线检索")}</span>
+        <span>${escapeHtml(sources[attempt.source])} · ${attempt.stage === "fallback" ? "补查" : "首查"}</span>
+      </div>
+      <div class="ev-summary"><code>${escapeHtml(attempt.query)}</code>${condition}</div>
+      <div class="ev-summary">${escapeHtml(statuses[attempt.status])}${attempt.reused ? " · 复用相同查询" : ""} · 返回 ${escapeHtml(attempt.returned_count)} 条 · ${ids ? "纳入证据库" : "无记录纳入证据库"}</div>
+      ${ids ? renderMarkdownWithCitations(ids, evidenceMap) : ""}
+    </div>`;
+  }).join("");
+}
+
 function renderJob(job) {
   currentJob = job;
   document.getElementById("emptyState").classList.add("hidden");
@@ -499,6 +535,7 @@ function renderJob(job) {
     document.getElementById("planInds").value = (job.plan.focus_indications || []).join("\n");
     document.getElementById("planQs").value = (job.plan.research_questions || []).join("\n");
     document.getElementById("planMods").value = (job.plan.modalities || []).join(", ");
+    document.getElementById("planTerms").value = (job.plan.search_terms || []).join("\n");
     document.getElementById("planNotes").value = job.plan.reviewer_notes || "";
   } else if (job.status === "completed" || needsReview) {
     res.classList.remove("hidden");
@@ -536,6 +573,7 @@ function renderJob(job) {
       evMap.set(evidence.evidence_id, matches);
     }
     document.getElementById("reportBox").innerHTML = renderMarkdownWithCitations(job.report_markdown, evMap);
+    renderRetrievalLog(job.retrieval_log || [], evMap);
   }
   renderEvidence(job.evidence || []);
 }

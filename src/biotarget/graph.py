@@ -14,7 +14,13 @@ from biotarget.config import Settings
 from biotarget.connectors.aggregator import deduplicate_evidence, gather_all_evidence
 from biotarget.connectors.opentargets import resolve_opentargets_target
 from biotarget.llm import LLMClient
-from biotarget.schemas import CitationAudit, EvidenceItem, ResearchPlan, TargetResolution
+from biotarget.schemas import (
+    CitationAudit,
+    EvidenceItem,
+    ResearchPlan,
+    RetrievalAttempt,
+    TargetResolution,
+)
 
 PLANNER_SYSTEM = """You are a senior translational oncology strategist.
 Given resolved target metadata (OpenTargets Ensembl profile, tractability, associated diseases, known drugs, safety liabilities), propose a focused research plan in JSON with these exact keys:
@@ -58,6 +64,7 @@ class ResearchState(TypedDict, total=False):
     evidence: list[dict[str, Any]]
     source_timings_ms: dict[str, float]
     source_errors: dict[str, str]
+    retrieval_log: list[dict[str, Any]]
     report_markdown: str
     audit: dict[str, Any]
     revision_count: int
@@ -83,6 +90,22 @@ def _format_evidence_catalog(items: list[dict[str, Any]]) -> str:
     return "\n".join(lines) if lines else "- (No evidence records retrieved.)"
 
 
+def _format_retrieval_context(log: list[dict[str, Any]]) -> str:
+    if not log:
+        return ""
+    lines = [
+        f"- {entry['question'] or 'Baseline target search'} ({entry['source']}, {entry['stage']}): {entry['status']}; "
+        f"retained IDs: {', '.join(entry['evidence_ids']) or 'none'}."
+        for entry in log
+    ]
+    return (
+        "\nRETRIEVAL BY QUESTION (search results indicate candidate records only):\n"
+        + "\n".join(lines)
+        + "\nState gaps where retained evidence cannot answer a question. A failed or empty search "
+          "does not establish that records do not exist.\n"
+    )
+
+
 def build_research_graph(
     settings: Settings,
     llm_client: LLMClient,
@@ -94,7 +117,6 @@ def build_research_graph(
     """Compile the LangGraph StateGraph with interrupt-based Human-in-the-Loop plan review."""
 
     resolve_impl = resolver_fn or resolve_opentargets_target
-    gather_impl = aggregator_fn or gather_all_evidence
 
     async def resolve_target_node(state: ResearchState) -> dict[str, Any]:
         symbol = state["target_symbol"]
@@ -158,12 +180,14 @@ def build_research_graph(
     async def evidence_fanout_node(state: ResearchState) -> dict[str, Any]:
         target_info = TargetResolution.model_validate(state["target_info"])
         plan = ResearchPlan.model_validate(state["plan"])
-        fetched, timings, errors = await gather_impl(
-            target_info,
-            plan,
-            settings,
-            max_per_source=int(state.get("max_per_source", 6)),
-        )
+        retrieval_log: list[RetrievalAttempt] = []
+        limit = int(state.get("max_per_source", 6))
+        if aggregator_fn is None:
+            fetched, timings, errors = await gather_all_evidence(
+                target_info, plan, settings, max_per_source=limit, retrieval_log=retrieval_log,
+            )
+        else:
+            fetched, timings, errors = await aggregator_fn(target_info, plan, settings, max_per_source=limit)
         initial_evidence = [EvidenceItem.model_validate(raw) for raw in state.get("evidence", [])]
         merged = deduplicate_evidence([*initial_evidence, *fetched])
         return {
@@ -171,6 +195,7 @@ def build_research_graph(
             "evidence": [item.model_dump() for item in merged],
             "source_timings_ms": timings,
             "source_errors": errors,
+            "retrieval_log": [entry.model_dump() for entry in retrieval_log],
         }
 
     async def synthesis_agent_node(state: ResearchState) -> dict[str, Any]:
@@ -186,6 +211,7 @@ def build_research_graph(
             f"Modalities of Interest: {plan.modalities}\n"
             f"Reviewer Notes: {plan.reviewer_notes or 'None'}\n"
             f"{err_note}\n\n"
+            f"{_format_retrieval_context(state.get('retrieval_log', []))}"
             f"EVIDENCE CATALOG (the ONLY valid IDs you may cite):\n{catalog}\n\n"
             "Write the full 6-section Markdown target due-diligence report now. "
             "Every substantive bullet line MUST carry at least one valid inline [ID] citation from the catalog."
@@ -214,6 +240,7 @@ def build_research_graph(
             f"- Uncited report lines needing valid [ID] citations or removal: {audit.unsupported_claims}\n"
             f"- Trial facts to correct from registry fields: {audit.trial_fact_conflicts}\n\n"
             f"EVIDENCE CATALOG (ONLY valid IDs):\n{catalog}\n\n"
+            f"{_format_retrieval_context(state.get('retrieval_log', []))}\n"
             f"DRAFT REPORT TO REPAIR:\n{state.get('report_markdown', '')}"
         )
         repaired, usage = await llm_client.complete_text(REVISION_SYSTEM, user_prompt, max_tokens=2600)

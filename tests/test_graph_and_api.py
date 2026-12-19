@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 from fastapi.testclient import TestClient
 
 from biotarget.api import create_app
 from biotarget.config import Settings
+from biotarget.connectors import aggregator, clinicaltrials, pubmed
 from biotarget.schemas import EvidenceItem, TargetResolution
 
 
@@ -142,3 +145,89 @@ def test_hitl_workflow_and_critic_self_repair(tmp_path, trial_conflict):
             assert r_export.status_code == 200
             assert "Verified Evidence Appendix" in r_export.text
             assert "opentargets: 2, chembl: 1, pubmed: 0 (retrieval error), clinicaltrials: 1" in r_export.text
+
+
+def test_approved_questions_drive_http_queries_and_persist_evidence_trace(tmp_path, monkeypatch):
+    query_calls = {"pubmed": [], "clinicaltrials": []}
+    report_prompts = []
+
+    async def fake_resolver(symbol, **kwargs):
+        resolved = TargetResolution(query_symbol=symbol, approved_symbol=symbol, ensembl_id="ENSG00000146648")
+        return resolved, [EvidenceItem(
+            evidence_id=resolved.ensembl_id, source="opentargets", title=symbol, summary="Target profile",
+        )]
+
+    async def fake_chembl(symbol, **kwargs):
+        return "", []
+
+    async def pubmed_request(client, method, url, *, params):
+        if url == pubmed.ESEARCH_URL:
+            query_calls["pubmed"].append(dict(params))
+            pmid = "38000001" if "resist" in params["term"].lower() else "38000002"
+            return SimpleNamespace(json=lambda: {"esearchresult": {"idlist": [pmid]}})
+        xml = (
+            "<PubmedArticleSet><PubmedArticle><MedlineCitation>"
+            f"<PMID>{params['id']}</PMID><Article><ArticleTitle>Synthetic article</ArticleTitle></Article>"
+            "</MedlineCitation></PubmedArticle></PubmedArticleSet>"
+        )
+        return SimpleNamespace(text=xml)
+
+    async def trials_request(client, method, url, *, params):
+        query_calls["clinicaltrials"].append(dict(params))
+        nct = "NCT01234561" if "resist" in params["query.term"].lower() else "NCT01234562"
+        return SimpleNamespace(json=lambda: {"studies": [{"protocolSection": {
+            "identificationModule": {"nctId": nct, "briefTitle": "Synthetic registry record"},
+        }}]})
+
+    monkeypatch.setattr(aggregator, "resolve_opentargets_target", fake_resolver)
+    monkeypatch.setattr(aggregator, "fetch_chembl_evidence", fake_chembl)
+    monkeypatch.setattr(pubmed, "request_with_retry", pubmed_request)
+    monkeypatch.setattr(clinicaltrials, "request_with_retry", trials_request)
+
+    class ReportLLM(FakeRepairLLM):
+        async def complete_text(self, system_prompt, user_prompt, *, max_tokens=2400):
+            report_prompts.append(user_prompt)
+            return "- The evidence catalog includes an EGFR target profile [ENSG00000146648].", {}
+
+    settings = Settings(
+        llm_api_key="test", ncbi_api_key="", ncbi_email="", redis_url="", _env_file=None,
+        database_url=f"sqlite:///{(tmp_path / 'retrieval.db').as_posix()}",
+    )
+    app = create_app(settings, resolver_fn=fake_resolver, llm_client=ReportLLM())
+    questions = ["Which EGFR resistance mechanisms are described?", "Which EGFR clinical trials are recruiting?"]
+    approved_jobs = []
+    with TestClient(app) as client:
+        assert client.get("/").status_code == 200
+        for index, question in enumerate(questions, start=1):
+            created = client.post("/api/jobs", json={"target_symbol": "EGFR", "indication": "NSCLC"}).json()
+            assert created["status"] == "awaiting_approval"
+            assert created["retrieval_log"] == []
+            response = client.post(f"/api/jobs/{created['job_id']}/approve", json={
+                "focus_indications": ["NSCLC"], "research_questions": [question], "modalities": [], "search_terms": [],
+            })
+            assert response.status_code == 200
+            completed = response.json()
+            assert completed["plan"]["modalities"] == completed["plan"]["search_terms"] == []
+            assert completed["status"] == "completed"
+            assert {a["question"] for a in completed["retrieval_log"]} == {question}
+            assert {a["status"] for a in completed["retrieval_log"]} == {"results"}
+            ids = {f"PMID:3800000{index}", f"NCT0123456{index}"}
+            assert {eid for a in completed["retrieval_log"] for eid in a["evidence_ids"]} == ids
+            assert question in report_prompts[-1]
+            for evidence_id in ids:
+                assert evidence_id in report_prompts[-1]
+            exported = client.get(f"/api/jobs/{created['job_id']}/export").text
+            assert "## Retrieval Log" in exported and question in exported
+            for evidence_id in ids:
+                assert evidence_id in exported
+            approved_jobs.append(completed)
+
+    for source, key in [("pubmed", "term"), ("clinicaltrials", "query.term")]:
+        first, second = [call[key].lower() for call in query_calls[source]]
+        assert "resistance" in first and "described" not in first
+        assert "recruiting" in second and "resist" not in second
+        assert "egfr" in first and "egfr" in second
+    assert all("nsclc" in call["query.cond"].lower() for call in query_calls["clinicaltrials"])
+    with TestClient(create_app(settings, resolver_fn=fake_resolver, llm_client=ReportLLM())) as reopened:
+        for job in approved_jobs:
+            assert reopened.get(f"/api/jobs/{job['job_id']}").json()["retrieval_log"] == job["retrieval_log"]
