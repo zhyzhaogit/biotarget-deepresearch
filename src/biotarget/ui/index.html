@@ -115,6 +115,15 @@
     .report-box h2:first-child { margin-top: 0; }
     .report-box ul { padding-left: 18px; margin: 6px 0; }
     .report-box li { margin-bottom: 6px; }
+    .report-box table {
+      width: 100%; border-collapse: collapse; margin: 10px 0 12px; font-size: 12.5px;
+      border: 1px solid var(--border); border-radius: 6px; overflow: hidden;
+    }
+    .report-box th, .report-box td {
+      padding: 8px 10px; border: 1px solid var(--border); text-align: left; vertical-align: top;
+    }
+    .report-box th { background: #f1f5f9; color: var(--navy); font-weight: 700; white-space: nowrap; }
+    .report-box tr:nth-child(even) td { background: #fafcff; }
     .cite-pill {
       display: inline-block; padding: 0 6px; margin: 0 2px; border-radius: 5px;
       font-size: 11px; font-weight: 600; font-family: ui-monospace, Consolas, monospace;
@@ -309,7 +318,10 @@ async function loadHistory() {
 async function openJob(jobId) {
   const r = await fetch(`/api/jobs/${jobId}`);
   const job = await r.json();
-  renderJob(job);
+  if (r.ok) {
+    history.replaceState(null, "", `?job=${encodeURIComponent(jobId)}`);
+    renderJob(job);
+  }
 }
 
 async function startResearch() {
@@ -380,9 +392,12 @@ function renderMarkdownWithCitations(md, evidenceMap) {
   const lines = String(md || "").split("\n");
   let html = "";
   let inUl = false;
+  let tableRows = [];
   const closeUl = () => { if (inUl) { html += "</ul>"; inUl = false; } };
   const inline = (txt) => {
-    let out = escapeHtml(txt).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    let out = escapeHtml(txt)
+      .replace(/`([^`]+)`/g, "<code style=\"background:#f1f5f9;padding:1px 4px;border-radius:4px;font-size:12px;\">$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     out = out.replace(/\[((?:PMID:\d+|NCT\d{8}|ENSG\d{11}|CHEMBL\d+))\]/g, (_, cid) => {
       const ev = evidenceMap.get(cid);
       if (ev && ev.url) return `<a class="cite-pill" href="${escapeHtml(ev.url)}" target="_blank" rel="noopener">${escapeHtml(cid)}</a>`;
@@ -391,8 +406,28 @@ function renderMarkdownWithCitations(md, evidenceMap) {
     });
     return out;
   };
+  const flushTable = () => {
+    if (!tableRows.length) return;
+    const isSep = (r) => r.every(c => /^:?-{2,}:?$/.test(c.trim()));
+    const header = tableRows[0];
+    let bodyStart = 1;
+    if (tableRows.length > 1 && isSep(tableRows[1])) bodyStart = 2;
+    html += "<table><thead><tr>" + header.map(c => `<th>${inline(c)}</th>`).join("") + "</tr></thead><tbody>";
+    for (let i = bodyStart; i < tableRows.length; i++) {
+      html += "<tr>" + tableRows[i].map(c => `<td>${inline(c)}</td>`).join("") + "</tr>";
+    }
+    html += "</tbody></table>";
+    tableRows = [];
+  };
   for (const raw of lines) {
     const s = raw.trim();
+    if (s.startsWith("|") && s.endsWith("|")) {
+      closeUl();
+      const cells = s.slice(1, -1).split("|").map(c => c.trim());
+      tableRows.push(cells);
+      continue;
+    }
+    flushTable();
     if (!s) { closeUl(); continue; }
     if (s.startsWith("### ")) { closeUl(); html += `<h3 style="font-size:13.5px;margin:10px 0 4px;color:var(--navy);">${inline(s.slice(4))}</h3>`; continue; }
     if (s.startsWith("## ")) { closeUl(); html += `<h2>${inline(s.slice(3))}</h2>`; continue; }
@@ -406,6 +441,7 @@ function renderMarkdownWithCitations(md, evidenceMap) {
     html += `<p style="margin:6px 0;">${inline(s)}</p>`;
   }
   closeUl();
+  flushTable();
   return html;
 }
 
@@ -481,6 +517,8 @@ function renderJob(job) {
 
 loadHealth();
 loadHistory();
+const _initJobId = new URLSearchParams(window.location.search).get("job");
+if (_initJobId) openJob(_initJobId);
 </script>
 </body>
 </html>
