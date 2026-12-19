@@ -8,7 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 SourceName = Literal["opentargets", "chembl", "pubmed", "clinicaltrials"]
-JobStatus = Literal["pending", "running", "awaiting_approval", "completed", "failed"]
+JobStatus = Literal["pending", "running", "awaiting_approval", "completed", "needs_review", "failed"]
 
 
 def utc_now_iso() -> str:
@@ -57,6 +57,7 @@ class CitationAudit(BaseModel):
     invalid_citations: list[str] = Field(default_factory=list)
     cited_ids: list[str] = Field(default_factory=list)
     unsupported_claims: list[str] = Field(default_factory=list)
+    trial_fact_conflicts: list[str] = Field(default_factory=list)
     total_claims: int = 0
     grounded_claims: int = 0
     citation_precision: float = 0.0

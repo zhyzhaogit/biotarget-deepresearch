@@ -1,8 +1,9 @@
-"""Deterministic citation auditor: catches fabricated IDs and ungrounded factual claims."""
+"""Deterministic checks for evidence IDs, citation coverage, and selected trial fields."""
 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 
 from biotarget.schemas import CitationAudit, EvidenceItem
 
@@ -36,30 +37,89 @@ def extract_citations(text: str) -> list[str]:
     return ordered
 
 
-def _is_substantive_claim(line: str) -> bool:
-    s = line.strip()
-    if not s or s.startswith("#") or s.startswith("```") or s.startswith("---"):
-        return False
-    if s.startswith("|") and set(s.replace("|", "").strip()) <= {"-", ":", " "}:
-        return False
-    # Check bullet items or table data rows containing meaningful prose
-    if s.startswith(("- ", "* ", "• ")) or re.match(r"^\d+\.\s+", s):
-        body = re.sub(r"^(?:[-*•]|\d+\.)\s+", "", s).strip()
-        if len(body) < 18:
-            return False
-        low = body.lower()
-        if any(low.startswith(p) for p in _NON_CLAIM_PREFIXES):
-            return False
-        return True
-    return False
+_TABLE_SEPARATOR = re.compile(r"\|\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|")
+_PHASE = re.compile(
+    r"\b(?P<early>early[ -]+)?phase[ :=-]*(?P<en>[1-4])(?:\s*/\s*(?P<combined>[1-4]))?(?!\d)"
+    r"|(?P<zh>[一二三四1-4])\s*期",
+    re.IGNORECASE,
+)
+_STATUS_VALUES = (
+    "not yet recruiting", "active not recruiting", "enrolling by invitation",
+    "recruiting", "completed", "suspended", "terminated", "withdrawn",
+)
+_STATUS_LABELS = "|".join(value.replace(" ", r"[ _,]+") for value in _STATUS_VALUES)
+_EXPLICIT_STATUS = re.compile(
+    rf"`(?P<code>{_STATUS_LABELS})`|\b(?:status\s*[:=]\s*|(?:is|currently)\s+)(?P<label>{_STATUS_LABELS})\b",
+    re.IGNORECASE,
+)
+
+
+def _claim_lines(markdown: str) -> Iterator[str]:
+    lines = markdown.splitlines()
+    fence = ""
+    for idx, raw in enumerate(lines):
+        line = raw.strip()
+        marker = re.match(r"`{3,}|~{3,}", line)
+        if marker and (not fence or marker[0].startswith(fence)):
+            fence = "" if fence else marker[0]
+            continue
+        if fence or not line or line.startswith(("#", "---")):
+            continue
+        if line.startswith("|"):
+            is_header = idx + 1 < len(lines) and _TABLE_SEPARATOR.fullmatch(lines[idx + 1].strip())
+            if not is_header and not _TABLE_SEPARATOR.fullmatch(line):
+                yield line
+            continue
+        body = re.sub(r"^(?:[-*•]|\d+\.)\s+", "", line).strip()
+        if len(body) >= 18 and not body.lower().startswith(_NON_CLAIM_PREFIXES):
+            yield line
+
+
+def _trial_fact_conflicts(line: str, citation_ids: list[str], trials: dict[str, EvidenceItem]) -> list[str]:
+    # A line comparing several trials needs claim-to-source alignment before field checks.
+    nct_ids = [cid for cid in citation_ids if cid.startswith("NCT")]
+    if len(nct_ids) != 1 or nct_ids[0] not in trials:
+        return []
+
+    trial = trials[nct_ids[0]]
+    conflicts = []
+    recorded_phases = {
+        value for value in trial.metadata.get("phases") or []
+        if value in ("EARLY_PHASE1", "PHASE1", "PHASE2", "PHASE3", "PHASE4")
+    }
+    for match in _PHASE.finditer(line):
+        if match["zh"] and line[match.end():].startswith(("间", "限")):
+            continue
+        if re.search(r"(?:\bnot\s+|非)$", line[:match.start()], re.IGNORECASE):
+            continue
+        number = match["en"] or (match["zh"] or "").translate(str.maketrans("一二三四", "1234"))
+        claimed = {f"{'EARLY_' if match['early'] else ''}PHASE{number}"}
+        if match["combined"]:
+            claimed.add(f"PHASE{match['combined']}")
+        if recorded_phases and not claimed <= recorded_phases:
+            conflicts.append(
+                f"{trial.evidence_id}: phase {', '.join(sorted(claimed))} conflicts with "
+                f"registry {', '.join(sorted(recorded_phases))}."
+            )
+
+    recorded_status = trial.metadata.get("status")
+    if recorded_status not in {value.upper().replace(" ", "_") for value in _STATUS_VALUES}:
+        return conflicts
+    for match in _EXPLICIT_STATUS.finditer(line):
+        value = match["code"] or match["label"]
+        normalized = re.sub(r"[ _,]+", "_", value).upper()
+        if normalized != recorded_status:
+            conflicts.append(f"{trial.evidence_id}: status {normalized} conflicts with registry {recorded_status}.")
+    return conflicts
 
 
 def audit_report(report_markdown: str, evidence_items: list[EvidenceItem]) -> CitationAudit:
     """Audit markdown report against fetched EvidenceItems.
 
     Checks:
-    1. Every cited ID (`PMID:*`, `NCT*`, `ENSG*`, `CHEMBL*`) exists in `evidence_items`.
-    2. Every substantive bullet claim contains at least one valid cited ID.
+    1. Every displayed citation ID (`PMID:*`, `NCT*`, `ENSG*`, `CHEMBL*`) exists in `evidence_items`.
+    2. Prose, bullets, and table rows contain valid citations at the configured coverage threshold.
+    3. Explicit phase and status claims for single cited trials match the retrieved fields.
     """
     valid_ids = {item.evidence_id for item in evidence_items}
     all_mentions = CITATION_PATTERN.findall(report_markdown)
@@ -73,12 +133,13 @@ def audit_report(report_markdown: str, evidence_items: list[EvidenceItem]) -> Ci
     total_claims = 0
     grounded_claims = 0
     unsupported: list[str] = []
+    conflicts: list[str] = []
+    trials = {item.evidence_id: item for item in evidence_items if item.source == "clinicaltrials"}
 
-    for line in report_markdown.splitlines():
-        if not _is_substantive_claim(line):
-            continue
+    for line in _claim_lines(report_markdown):
         total_claims += 1
         line_cids = extract_citations(line)
+        conflicts.extend(_trial_fact_conflicts(line, line_cids, trials))
         valid_line_cids = [cid for cid in line_cids if cid in valid_ids]
         if valid_line_cids:
             grounded_claims += 1
@@ -87,7 +148,8 @@ def audit_report(report_markdown: str, evidence_items: list[EvidenceItem]) -> Ci
 
     claim_grounding_rate = round(grounded_claims / total_claims, 4) if total_claims > 0 else 0.0
     passed = (
-        len(invalid_ids) == 0
+        not invalid_ids
+        and not conflicts
         and verified_mentions > 0
         and total_claims > 0
         and claim_grounding_rate >= 0.85
@@ -99,6 +161,7 @@ def audit_report(report_markdown: str, evidence_items: list[EvidenceItem]) -> Ci
         invalid_citations=invalid_ids,
         cited_ids=unique_cited,
         unsupported_claims=unsupported,
+        trial_fact_conflicts=list(dict.fromkeys(conflicts)),
         total_claims=total_claims,
         grounded_claims=grounded_claims,
         citation_precision=citation_precision,

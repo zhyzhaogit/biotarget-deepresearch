@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from collections import Counter
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -192,8 +193,7 @@ def create_app(
                 if payload.auto_approve:
                     return await _resume_job(job_id, PlanApprovalRequest(), request, t0=t0)
             else:
-                record.status = "completed"
-                store.save(record)
+                await _save_finished_job(record, store, broker)
             return record.model_dump()
         except Exception as exc:
             record.status = "failed"
@@ -202,6 +202,18 @@ def create_app(
             store.save(record)
             store.append_event(job_id, "failed", record.error)
             raise HTTPException(status_code=500, detail=record.error) from exc
+
+    async def _save_finished_job(record: JobRecord, store: JobStore, broker: EventBroker) -> None:
+        passed = bool(record.audit and record.audit.passed and record.report_markdown.strip())
+        record.status = "completed" if passed else "needs_review"
+        record.current_stage = "completed" if passed else "critic_auditor"
+        store.save(record)
+        store.append_event(
+            record.job_id,
+            record.status,
+            f"Generated a report with {len(record.evidence)} evidence records. Audit passed: {passed}.",
+        )
+        await broker.publish(record.job_id, {"stage": record.current_stage, "status": record.status})
 
     async def _resume_job(
         job_id: str,
@@ -240,16 +252,8 @@ def create_app(
         try:
             result = await graph.ainvoke(make_resume_command(merged_plan), config=config)
             record = _sync_record_from_state(record, result)
-            record.status = "completed"
-            record.current_stage = "completed"
             record.latency_seconds = round(prior_elapsed + (time.perf_counter() - start), 2)
-            store.save(record)
-            store.append_event(
-                job_id,
-                "completed",
-                f"Completed with {len(record.evidence)} evidence records; audit passed={record.audit.passed if record.audit else False}",
-            )
-            await broker.publish(job_id, {"stage": "completed", "status": "completed"})
+            await _save_finished_job(record, store, broker)
             return record.model_dump()
         except Exception as exc:
             record.status = "failed"
@@ -277,13 +281,21 @@ def create_app(
         record = store.get(job_id)
         if record is None:
             raise HTTPException(status_code=404, detail="Job not found")
+        audit = record.audit
+        if record.status != "completed" or audit is None or not audit.passed or not record.report_markdown.strip():
+            raise HTTPException(status_code=409, detail="Final export requires a completed report that passed the audit.")
+        source_counts = Counter(item.source for item in record.evidence)
+        sources = ", ".join(
+            f"{source}: {source_counts[source]}" + (" (retrieval error)" if source in record.source_errors else "")
+            for source in ("opentargets", "chembl", "pubmed", "clinicaltrials")
+        )
         header = (
             f"# BioTarget DeepResearch Dossier: {record.target_symbol}\n\n"
             f"- **Ensembl ID**: `{record.target_info.ensembl_id if record.target_info else 'N/A'}`\n"
             f"- **Indication**: {record.indication or ', '.join(record.plan.focus_indications if record.plan else [])}\n"
-            f"- **Evidence Count**: {len(record.evidence)} (OpenTargets / ChEMBL / PubMed / ClinicalTrials.gov)\n"
-            f"- **Citation Precision**: {record.audit.citation_precision * 100:.1f}% | "
-            f"**Claim Grounding**: {record.audit.claim_grounding_rate * 100:.1f}% | "
+            f"- **Evidence Count**: {len(record.evidence)} ({sources})\n"
+            f"- **Citation ID Match Rate**: {audit.citation_precision * 100:.1f}% | "
+            f"**Citation Coverage**: {audit.claim_grounding_rate * 100:.1f}% | "
             f"**Self-Repair Passes**: {record.revision_count}\n\n---\n\n"
         )
         refs = "\n\n---\n\n## Verified Evidence Appendix\n\n" + "\n".join(
@@ -291,7 +303,7 @@ def create_app(
             for e in record.evidence
         )
         return PlainTextResponse(
-            content=header + (record.report_markdown or "(Report not generated yet)") + refs,
+            content=header + record.report_markdown + refs,
             media_type="text/markdown; charset=utf-8",
             headers={
                 "Content-Disposition": f'attachment; filename="biotarget_{record.target_symbol}_{job_id}.md"'

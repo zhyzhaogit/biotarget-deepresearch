@@ -43,3 +43,37 @@ def test_auditor_catches_fabricated_ids_and_uncited_claims():
     assert len(audit.unsupported_claims) == 2
     assert audit.citation_precision < 0.5
     assert audit.claim_grounding_rate < 0.5
+
+
+def test_trial_fields_flag_mismatches_even_when_citation_id_is_valid():
+    trial = EvidenceItem(
+        evidence_id="NCT01234567",
+        source="clinicaltrials",
+        title="Synthetic trial",
+        summary="Phase 1. Recruiting.",
+        metadata={"phases": ["PHASE1"], "status": "RECRUITING"},
+    )
+    good = audit_report("- The Phase 1 trial is recruiting [NCT01234567].", [trial])
+    bad = audit_report("- The Phase 3 trial is completed [NCT01234567].", [trial])
+
+    assert good.passed is True
+    assert bad.passed is False
+    assert bad.citation_precision == 1.0
+    assert bad.claim_grounding_rate == 1.0
+    assert len(bad.trial_fact_conflicts) == 2
+    assert all("NCT01234567" in issue for issue in bad.trial_fact_conflicts)
+
+
+def test_prose_and_table_rows_contribute_to_citation_coverage():
+    md = (
+        "## Findings\n"
+        "- This target has a profile in the catalog [ENSG00000146648].\n\n"
+        "The study reportedly showed benefits across all patient groups.\n\n"
+        "| Asset | Development stage |\n"
+        "| --- | --- |\n"
+        "| Drug A | Phase 3 |\n"
+    )
+    audit = audit_report(md, _sample_evidence())
+    assert audit.total_claims == 3
+    assert audit.grounded_claims == 1
+    assert not audit.passed

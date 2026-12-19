@@ -44,7 +44,7 @@
 ![HITL Plan Review Workbench](docs/images/ui_hitl_review.png)
 
 ### 2. 深研简报、引用核查看板与四源证据溯源（`EGFR` · NSCLC）
-真实调用 `OpenTargets + PubMed + ClinicalTrials.gov + gpt-6.2-sol` 完成（ChEMBL 单源超时已自动隔离并显式标注数据限制）。引用准确率 **100.0%**、论断有据率 **95.2%**、伪造 ID **0**，支持点击任意编号直达官方原网页并一键导出 Markdown 卷宗。
+真实调用 `OpenTargets + PubMed + ClinicalTrials.gov + gpt-6.2-sol` 完成（ChEMBL 单源超时已自动隔离并显式标注数据限制）。引用 ID 命中率 **100.0%**、引文覆盖率 **95.2%**、伪造 ID **0**，支持点击任意编号直达官方原网页并一键导出 Markdown 卷宗。
 
 ![Completed Dossier & Citation Audit Dashboard](docs/images/ui_dossier_audit.png)
 
@@ -75,10 +75,10 @@ flowchart LR
 | `resolve_target` | 别名映射（如 `CLDN18.2→CLDN18`、`HER2→ERBB2`）并解析 OpenTargets 靶点画像 | 适配 OpenTargets GraphQL v4 `drugAndClinicalCandidates` 字段，按临床阶段排序 |
 | `planner_agent` | 结合靶点成药性/已知药物/安全风险生成结构化调研提纲 | 强制 JSON 解析兜底，支持任意 OpenAI 兼容接口 |
 | `human_review` | **HITL 人工审阅暂停点** | 基于 LangGraph 原生 `interrupt()` / `Command(resume=...)` 断点续跑 |
-| `evidence_fanout` | 并发拉取 OpenTargets、ChEMBL、PubMed、ClinicalTrials.gov | `asyncio.gather` + 单源 **18s** 超时隔离 + `evidence_id` 去重 |
+| `evidence_fanout` | 并发拉取 OpenTargets、ChEMBL、PubMed、ClinicalTrials.gov | `asyncio.gather` + 单源 **18s** 超时隔离 + 仅合并相同证据记录，保留同分子的不同活性测量 |
 | `synthesis_agent` | 基于证据目录合成 6 章节 Markdown 尽调简报 | 严格约束仅允许引用目录内 ID，数据源缺失须显式声明限制 |
-| `critic_auditor` | 确定性正则与集合核验全部 `[ENSG/CHEMBL/PMID/NCT]` 及论断覆盖率 | 零幻觉依赖：不靠“模型评模型”，直接对照真实证据 ID 集合校验 |
-| `revision_agent` | 接收核查器报告的 `invalid_citations` 与 `unsupported_claims` 自动修复 | 最多触发 1 轮靶向修复并回到 `critic_auditor` 复检 |
+| `critic_auditor` | 核对 `[ENSG/CHEMBL/PMID/NCT]`、引文覆盖率及单条试验引用的明确分期和状态 | 试验字段与本次检索记录比对，冲突进入修订 |
+| `revision_agent` | 根据无效引用、引文缺口和试验字段冲突修订报告 | 最多触发 1 轮靶向修复并回到 `critic_auditor` 复检 |
 
 ---
 
@@ -86,10 +86,12 @@ flowchart LR
 
 通过 `eval/run_eval.py` 实测（覆盖 [`eval/targets_20.json`](eval/targets_20.json) 20 个常见肿瘤/免疫靶点）：
 
-| 评测模式 | 靶点数 | Ensembl 精确匹配 | 核查通过率 | 引用准确率 | 论断有据率 | 伪造 ID 泄漏 | 自修复触发 |
+| 评测模式 | 靶点数 | Ensembl 精确匹配 | 核查通过率 | 引用 ID 命中率 | 引文覆盖率 | 伪造 ID 泄漏 | 自修复触发 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | **离线 20 靶点 + 对抗伪造测试** | 20 | — | **20/20** | **100.0%** | **100.0%** | **0** | 5 / 5（100% 拦截并修复） |
-| **实网四源 + 真实 LLM**（`EGFR` / `KRAS` / `ERBB2`） | 3 | **3/3** | **3/3** | **100.0%** | **96.6%**（0.9658） | **0** | 0（初稿即达标） |
+| **历史实网评测 + 真实 LLM**（`EGFR` / `KRAS` / `ERBB2`） | 3 | **3/3** | **3/3** | **100.0%** | **96.6%**（0.9658） | **0** | 0（初稿即达标） |
+
+历史实网指标使用当时的列表条目覆盖率规则。当前版本也统计符合规则的正文行和表格数据行。ID 命中率和引文覆盖率均为引用结构指标。
 
 *实网评测备注：平均每靶点聚合 **16.0** 条唯一证据，总计消耗 **17,889** tokens、总耗时 **278.15s**（约 92.7s/靶点）。测试网络下 EBI ChEMBL REST 出现间歇超时，被单源 18s 超时保护隔离降级（`source_errors: {"chembl": "TimeoutError"}`），未阻塞其余三源检索与报告生成，且报告中如实披露了数据源限制。*
 
@@ -154,7 +156,7 @@ python eval/run_eval.py --mode live --limit 3
 | `POST /api/jobs/{job_id}/approve` | 提交人工修订后的提纲（适应症/问题/模态/备注），恢复 LangGraph 执行并返回终稿与核查结果 |
 | `GET /api/jobs` / `GET /api/jobs/{job_id}` | 查询历史任务列表或单个任务完整证据、报告、核查指标与事件日志 |
 | `GET /api/jobs/{job_id}/events` | SSE 实时推送任务执行阶段事件 |
-| `GET /api/jobs/{job_id}/export` | 下载带 `Verified Evidence Appendix` 完整证据附录的 Markdown 调研卷宗 |
+| `GET /api/jobs/{job_id}/export` | 下载带证据附录和来源统计的 Markdown 终稿。待复核或未完成时返回 `409` |
 
 最小化 `curl` 示例（两步 HITL 流程）：
 ```bash

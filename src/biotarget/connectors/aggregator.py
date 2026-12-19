@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Iterable
 
 from biotarget.config import Settings
 from biotarget.connectors.chembl import fetch_chembl_evidence
@@ -22,6 +22,15 @@ async def _timed(name: str, coro: Awaitable, timeout_seconds: float = 18.0):
         return name, res, round((time.perf_counter() - t0) * 1000, 1), None
     except Exception as exc:
         return name, None, round((time.perf_counter() - t0) * 1000, 1), f"{type(exc).__name__}: {exc}"
+
+
+def deduplicate_evidence(items: Iterable[EvidenceItem]) -> list[EvidenceItem]:
+    """Remove identical snapshots while preserving distinct records for each cited entity."""
+    unique: list[EvidenceItem] = []
+    for item in items:
+        if item not in unique:
+            unique.append(item)
+    return unique
 
 
 async def gather_all_evidence(
@@ -104,13 +113,4 @@ async def gather_all_evidence(
         elif name in ("pubmed", "clinicaltrials") and isinstance(res, list):
             collected.extend(res)
 
-    # Deduplicate by canonical evidence_id while preserving order
-    deduped: list[EvidenceItem] = []
-    seen: set[str] = set()
-    for item in collected:
-        if item.evidence_id in seen:
-            continue
-        seen.add(item.evidence_id)
-        deduped.append(item)
-
-    return deduped, timings, errors
+    return deduplicate_evidence(collected), timings, errors

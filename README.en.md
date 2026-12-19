@@ -44,7 +44,7 @@ After resolving `KRAS` (`ENSG00000133703`) via OpenTargets and generating a stru
 ![HITL Plan Review Workbench](docs/images/ui_hitl_review.png)
 
 ### 2. Grounded Dossier, Citation Audit Dashboard & Evidence Explorer (`EGFR` · NSCLC)
-Executed end-to-end against live `OpenTargets + PubMed + ClinicalTrials.gov + gpt-6.2-sol` (intermittent ChEMBL timeout cleanly isolated and disclosed as a data limitation). Achieved **100.0%** citation precision, **95.2%** claim grounding, and **0** fabricated IDs, with clickable official source badges and one-click Markdown export.
+Executed end-to-end against live `OpenTargets + PubMed + ClinicalTrials.gov + gpt-6.2-sol` (intermittent ChEMBL timeout cleanly isolated and disclosed as a data limitation). Achieved **100.0%** citation ID match rate, **95.2%** citation coverage, and **0** fabricated IDs, with clickable official source badges and one-click Markdown export.
 
 ![Completed Dossier & Citation Audit Dashboard](docs/images/ui_dossier_audit.png)
 
@@ -75,10 +75,10 @@ flowchart LR
 | `resolve_target` | Normalizes target aliases (`CLDN18.2→CLDN18`, `HER2→ERBB2`) & fetches OpenTargets profile | Uses OpenTargets GraphQL v4 `drugAndClinicalCandidates`, ranked by clinical stage |
 | `planner_agent` | Drafts structured JSON research plan from target tractability, known drugs & safety liabilities | Robust JSON extraction supporting any OpenAI-compatible LLM |
 | `human_review` | **HITL pause gate** | Native LangGraph `interrupt()` resumed via `Command(resume=...)` |
-| `evidence_fanout` | Concurrent retrieval across OpenTargets, ChEMBL, PubMed, and ClinicalTrials.gov | `asyncio.gather` + per-source **18s** timeout guard + `evidence_id` deduplication |
+| `evidence_fanout` | Concurrent retrieval across OpenTargets, ChEMBL, PubMed, and ClinicalTrials.gov | `asyncio.gather` + per-source **18s** timeout guard + exact duplicate removal that preserves distinct measurements for each compound |
 | `synthesis_agent` | Generates a 6-section Markdown due-diligence dossier | Grounded strictly to the retrieved catalog; explicitly discloses missing/failed sources |
-| `critic_auditor` | Deterministic regex & set verification of all `[ENSG/CHEMBL/PMID/NCT]` and bullet grounding | Zero LLM-as-a-judge circularity — verified directly against fetched IDs |
-| `revision_agent` | Repairs drafts by removing/replacing `invalid_citations` and grounding `unsupported_claims` | Bounded to 1 targeted self-repair loop before final audit |
+| `critic_auditor` | Checks `[ENSG/CHEMBL/PMID/NCT]` IDs, citation coverage, and explicit phase and status for single-trial references | Compares those trial fields with the retrieved record and routes conflicts to revision |
+| `revision_agent` | Revises reports with invalid references, uncited lines, or trial field conflicts | Bounded to 1 targeted self-repair loop before final audit |
 
 ---
 
@@ -86,10 +86,12 @@ flowchart LR
 
 Verified via `eval/run_eval.py` against [`eval/targets_20.json`](eval/targets_20.json) (20 oncology/immunology targets):
 
-| Mode | Targets | Ensembl Match | Audit Passed | Citation Precision | Claim Grounding | Fabricated IDs Leaked | Self-Repair Triggered |
+| Mode | Targets | Ensembl Match | Audit Passed | Citation ID Match Rate | Citation Coverage | Fabricated IDs Leaked | Self-Repair Triggered |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | **Offline 20-target + adversarial suite** | 20 | — | **20/20** | **100.0%** | **100.0%** | **0** | 5 / 5 adversarial drafts |
-| **Live 4-source + real LLM** (`EGFR` / `KRAS` / `ERBB2`) | 3 | **3/3** | **3/3** | **100.0%** | **96.6%** (0.9658) | **0** | 0 (1st-draft grounded) |
+| **Historical live run + real LLM** (`EGFR` / `KRAS` / `ERBB2`) | 3 | **3/3** | **3/3** | **100.0%** | **96.6%** (0.9658) | **0** | 0 (first draft passed) |
+
+Historical live scores use the original citation coverage rule for list items. The current version also checks qualifying prose and table rows. ID match rate and coverage both measure citation structure.
 
 *Live run notes: avg **16.0** unique evidence items/target, **17,889** total tokens, **278.15s** total elapsed (~92.7s/target). During the live run, EBI ChEMBL REST timed out intermittently on the test network and was cleanly isolated by the 18s per-source timeout guard (`source_errors: {"chembl": "TimeoutError"}`) without blocking OpenTargets, PubMed, or ClinicalTrials.gov synthesis.*
 
@@ -154,7 +156,7 @@ python eval/run_eval.py --mode live --limit 3
 | `POST /api/jobs/{job_id}/approve` | Submit edited plan (indications/questions/modalities/notes) and resume LangGraph execution |
 | `GET /api/jobs` / `GET /api/jobs/{job_id}` | List recent jobs or retrieve full evidence, dossier, audit metrics, and event log |
 | `GET /api/jobs/{job_id}/events` | SSE stream of real-time job stage updates |
-| `GET /api/jobs/{job_id}/export` | Download Markdown dossier including the `Verified Evidence Appendix` |
+| `GET /api/jobs/{job_id}/export` | Download the final Markdown report with a source breakdown and evidence appendix. Returns `409` when the report is incomplete or needs review |
 
 Minimal `curl` example (two-step HITL flow):
 ```bash

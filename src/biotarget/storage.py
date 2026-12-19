@@ -233,7 +233,7 @@ class EventBroker:
                 seen += 1
                 yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
             job = store.get(job_id)
-            if job and job.status in ("awaiting_approval", "completed", "failed"):
+            if job and job.status in ("awaiting_approval", "completed", "needs_review", "failed"):
                 yield f"data: {json.dumps({'stage': 'done', 'status': job.status}, ensure_ascii=False)}\n\n"
                 return
             await asyncio.sleep(0.5)

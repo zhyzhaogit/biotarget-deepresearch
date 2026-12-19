@@ -62,32 +62,34 @@ def parse_chembl_activities(
 ) -> list[EvidenceItem]:
     activities = payload.get("activities") or []
     parsed: list[tuple[float, dict[str, Any]]] = []
-    seen_mol: set[str] = set()
+    seen_activity_ids: set[int | str] = set()
 
     for act in activities:
         mol_id = act.get("molecule_chembl_id") or ""
-        if not mol_id or mol_id in seen_mol:
+        activity_id = act.get("activity_id")
+        if not mol_id or activity_id in seen_activity_ids:
             continue
         std_type = act.get("standard_type") or ""
         nm_val = _normalize_to_nm(act.get("standard_value"), act.get("standard_units"))
         if nm_val is None or nm_val <= 0:
             continue
-        seen_mol.add(mol_id)
-        parsed.append(
-            (
-                nm_val,
-                {
-                    "molecule_chembl_id": mol_id,
-                    "pref_name": act.get("molecule_pref_name") or mol_id,
-                    "standard_type": std_type,
-                    "standard_relation": act.get("standard_relation") or "=",
-                    "value_nm": nm_val,
-                    "assay_description": (act.get("assay_description") or "")[:180],
-                    "pchembl_value": act.get("pchembl_value"),
-                    "document_year": act.get("document_year"),
-                },
-            )
-        )
+        metadata = {
+            "activity_id": activity_id,
+            "molecule_chembl_id": mol_id,
+            "pref_name": act.get("molecule_pref_name") or mol_id,
+            "standard_type": std_type,
+            "standard_relation": act.get("standard_relation") or "=",
+            "value_nm": nm_val,
+            "assay_description": (act.get("assay_description") or "")[:180],
+            "pchembl_value": act.get("pchembl_value"),
+            "document_year": act.get("document_year"),
+        }
+        measurement = (nm_val, metadata)
+        if activity_id is None and measurement in parsed:
+            continue
+        if activity_id is not None:
+            seen_activity_ids.add(activity_id)
+        parsed.append(measurement)
 
     parsed.sort(key=lambda pair: pair[0])
     items: list[EvidenceItem] = []

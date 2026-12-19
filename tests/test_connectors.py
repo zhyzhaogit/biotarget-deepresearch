@@ -92,6 +92,38 @@ def test_parse_chembl_target_and_activities_normalization():
     assert items[1].metadata["value_nm"] == 500.0
 
 
+def test_parse_chembl_activities_retains_distinct_measurements():
+    first = {
+        "activity_id": 101,
+        "molecule_chembl_id": "CHEMBL100",
+        "standard_type": "IC50",
+        "standard_value": "12",
+        "standard_units": "nM",
+    }
+    second = {**first, "activity_id": 102}
+    payload = {"activities": [first, first.copy(), second]}
+
+    items = parse_chembl_activities("CHEMBL203", "EGFR", payload, max_results=2)
+
+    assert [item.evidence_id for item in items] == ["CHEMBL100", "CHEMBL100"]
+    assert [item.metadata["activity_id"] for item in items] == [101, 102]
+
+
+def test_parse_chembl_activities_deduplicates_legacy_measurements_before_limit():
+    first = {
+        "molecule_chembl_id": "CHEMBL100",
+        "standard_type": "IC50",
+        "standard_value": "12",
+        "standard_units": "nM",
+    }
+    second = {**first, "standard_value": "25"}
+    payload = {"activities": [first, first.copy(), second]}
+
+    items = parse_chembl_activities("CHEMBL203", "EGFR", payload, max_results=2)
+
+    assert [item.metadata["value_nm"] for item in items] == [12, 25]
+
+
 def test_parse_pubmed_and_clinicaltrials():
     xml = """<PubmedArticleSet>
       <PubmedArticle>
@@ -132,8 +164,17 @@ async def test_aggregator_dedups_and_isolates_source_errors(monkeypatch):
         ]
 
     async def fake_chembl(symbol, **kwargs):
+        first = EvidenceItem(
+            evidence_id="CHEMBL3353410",
+            source="chembl",
+            title="Measurement",
+            summary="12 nM",
+            metadata={"activity_id": 101, "value_nm": 12},
+        )
         return "CHEMBL203", [
-            EvidenceItem(evidence_id="CHEMBL3353410", source="chembl", title="Dup drug", summary="summary"),
+            first,
+            first.model_copy(update={"metadata": {"value_nm": 12, "activity_id": 101}}),
+            first.model_copy(update={"metadata": {"activity_id": 102, "value_nm": 12}}),
             EvidenceItem(evidence_id="CHEMBL203", source="chembl", title="Target", summary="summary"),
         ]
 
@@ -154,6 +195,11 @@ async def test_aggregator_dedups_and_isolates_source_errors(monkeypatch):
         Settings(llm_api_key="test"),
     )
     assert {e.evidence_id for e in items} == {"CHEMBL3353410", "CHEMBL203", "NCT05123456"}
-    assert len(items) == 3
+    assert [(e.source, e.metadata.get("activity_id")) for e in items if e.evidence_id == "CHEMBL3353410"] == [
+        ("opentargets", None),
+        ("chembl", 101),
+        ("chembl", 102),
+    ]
+    assert len(items) == 5
     assert "pubmed" in errors
     assert set(timings.keys()) == {"opentargets", "chembl", "pubmed", "clinicaltrials"}

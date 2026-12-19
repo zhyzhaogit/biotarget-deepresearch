@@ -110,10 +110,11 @@ async def run_offline_eval() -> dict:
     passed_count = 0
     leaked_invalid = 0
     repaired_count = 0
+    unexpected_repair_count = 0
     total_precision = 0.0
     total_grounding = 0.0
 
-    for row in targets:
+    for index, row in enumerate(targets, start=1):
         sym = row["symbol"]
         ensg = row["expected_ensembl"]
         ind = row["indication"]
@@ -129,6 +130,8 @@ async def run_offline_eval() -> dict:
         cfg = {"configurable": {"thread_id": f"eval-{sym}"}}
         await graph.ainvoke({"job_id": f"eval-{sym}", "target_symbol": sym, "indication": ind, "max_per_source": 4}, config=cfg)
         final = await graph.ainvoke(make_resume_command({"focus_indications": [ind]}), config=cfg)
+        expected_repairs = int(index % 4 == 0)
+        unexpected_repair_count += int(final.get("revision_count", 0) != expected_repairs)
 
         audit = final["audit"]
         if audit["passed"]:
@@ -151,6 +154,7 @@ async def run_offline_eval() -> dict:
         "avg_claim_grounding_rate": round(total_grounding / n, 4),
         "fabricated_ids_leaked_after_repair": leaked_invalid,
         "adversarial_self_repair_triggered": repaired_count,
+        "unexpected_repair_count": unexpected_repair_count,
         "adversarial_detector_caught_all_fake_ids": set(adv_audit.invalid_citations) == {"PMID:99999999", "NCT99999999", "CHEMBL9999999"},
     }
 
@@ -231,6 +235,13 @@ def main() -> None:
     args = parser.parse_args()
     summary = asyncio.run(run_offline_eval() if args.mode == "offline" else run_live_eval(args.limit))
     print(json.dumps(summary, ensure_ascii=False, indent=2))
+    if args.mode == "offline" and (
+        summary["audit_passed"] != f"{summary['targets_evaluated']}/{summary['targets_evaluated']}"
+        or summary["fabricated_ids_leaked_after_repair"]
+        or summary["unexpected_repair_count"]
+        or not summary["adversarial_detector_caught_all_fake_ids"]
+    ):
+        raise SystemExit("Offline evaluation failed its regression checks.")
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ from langgraph.types import Command, interrupt
 
 from biotarget.auditor import audit_report
 from biotarget.config import Settings
-from biotarget.connectors.aggregator import gather_all_evidence
+from biotarget.connectors.aggregator import deduplicate_evidence, gather_all_evidence
 from biotarget.connectors.opentargets import resolve_opentargets_target
 from biotarget.llm import LLMClient
 from biotarget.schemas import CitationAudit, EvidenceItem, ResearchPlan, TargetResolution
@@ -36,13 +36,15 @@ STRICT GROUNDING RULES (non-negotiable):
    ## 5. Key Literature Insights
    ## 6. Risks, Safety Liabilities & Recommended Next Steps
 4. Write factual prose in the user's preferred style (concise, analytical, suitable for pharma BD/R&D leadership; Chinese prose with exact English target/drug/ID names is ideal).
-5. If a data source returned no records or errors, explicitly state that limitation instead of filling gaps from memory."""
+5. If a data source returned no records or errors, explicitly state that limitation instead of filling gaps from memory.
+6. Give each clinical trial its own bullet with its NCT citation. Copy registry phase and status exactly (e.g. Phase 2/3, status: RECRUITING)."""
 
 REVISION_SYSTEM = """You are a strict scientific fact-checker repairing a target research report.
 Your task:
 1. Remove or replace every INVALID/FABRICATED citation ID flagged by the auditor.
-2. For every UNSUPPORTED bullet line flagged by the auditor, either attach an exact valid ID from the EVIDENCE CATALOG that truly supports it, or remove/rewrite the claim so it strictly reflects catalogued evidence.
-3. Preserve the Markdown section structure and keep every substantive bullet grounded with exact inline [ID] citations."""
+2. For every uncited report line flagged by the auditor, either attach an exact valid ID from the EVIDENCE CATALOG that truly supports it, or remove/rewrite the claim so it strictly reflects catalogued evidence.
+3. Correct each trial phase or status conflict using the cited registry record. Remove the disputed fact if the record lacks it.
+4. Preserve the Markdown section structure and keep substantive prose, bullets, and table rows grounded with exact inline [ID] citations."""
 
 
 class ResearchState(TypedDict, total=False):
@@ -162,18 +164,11 @@ def build_research_graph(
             settings,
             max_per_source=int(state.get("max_per_source", 6)),
         )
-        # Merge initial target resolution evidence with fanout evidence, deduplicating by ID
-        merged: list[dict[str, Any]] = []
-        seen: set[str] = set()
-        for raw in [*(state.get("evidence") or []), *[e.model_dump() for e in fetched]]:
-            eid = raw["evidence_id"]
-            if eid in seen:
-                continue
-            seen.add(eid)
-            merged.append(raw)
+        initial_evidence = [EvidenceItem.model_validate(raw) for raw in state.get("evidence", [])]
+        merged = deduplicate_evidence([*initial_evidence, *fetched])
         return {
             "current_stage": "evidence_fanout",
-            "evidence": merged,
+            "evidence": [item.model_dump() for item in merged],
             "source_timings_ms": timings,
             "source_errors": errors,
         }
@@ -216,7 +211,8 @@ def build_research_graph(
         user_prompt = (
             f"AUDIT FINDINGS:\n"
             f"- Invalid/fabricated citation IDs to REMOVE immediately: {audit.invalid_citations}\n"
-            f"- Unsupported bullet claims needing valid [ID] citations or removal: {audit.unsupported_claims}\n\n"
+            f"- Uncited report lines needing valid [ID] citations or removal: {audit.unsupported_claims}\n"
+            f"- Trial facts to correct from registry fields: {audit.trial_fact_conflicts}\n\n"
             f"EVIDENCE CATALOG (ONLY valid IDs):\n{catalog}\n\n"
             f"DRAFT REPORT TO REPAIR:\n{state.get('report_markdown', '')}"
         )

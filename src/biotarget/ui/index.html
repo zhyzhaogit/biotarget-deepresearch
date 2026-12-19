@@ -149,6 +149,7 @@
     .job-row:hover { border-color: #93c5fd; background: #f8fafc; }
     .status-dot { font-size: 11px; padding: 2px 7px; border-radius: 999px; font-weight: 600; }
     .st-completed { background: var(--ok-bg); color: var(--ok); }
+    .st-needs_review,
     .st-awaiting_approval { background: var(--warn-bg); color: var(--warn); }
     .st-failed { background: var(--bad-bg); color: var(--bad); }
     .st-running { background: #eff6ff; color: var(--accent); }
@@ -263,6 +264,12 @@
 
 <script>
 const STAGE_ORDER = ["resolve_target","planner_agent","human_review","evidence_fanout","synthesis_agent","critic_auditor"];
+const JOB_STATUS_LABELS = {
+  awaiting_approval: "待审核提纲",
+  completed: "已完成",
+  needs_review: "待复核报告",
+  failed: "失败",
+};
 let currentJob = null;
 let currentSourceFilter = "all";
 
@@ -310,7 +317,7 @@ async function loadHistory() {
   box.innerHTML = d.jobs.map(j => `
     <div class="job-row" onclick="openJob('${escapeHtml(j.job_id)}')">
       <div><strong>${escapeHtml(j.target_symbol)}</strong> <span style="color:var(--muted);font-size:11.5px;">${escapeHtml(j.indication || "全适应症")}</span></div>
-      <span class="status-dot st-${escapeHtml(j.status)}">${escapeHtml(j.status === "awaiting_approval" ? "待审核" : j.status === "completed" ? "已完成" : j.status === "failed" ? "失败" : "运行中")}</span>
+      <span class="status-dot st-${escapeHtml(j.status)}">${escapeHtml(JOB_STATUS_LABELS[j.status === "completed" && j.audit_passed !== true ? "needs_review" : j.status] || "运行中")}</span>
     </div>
   `).join("");
 }
@@ -399,7 +406,11 @@ function renderMarkdownWithCitations(md, evidenceMap) {
       .replace(/`([^`]+)`/g, "<code style=\"background:#f1f5f9;padding:1px 4px;border-radius:4px;font-size:12px;\">$1</code>")
       .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     out = out.replace(/\[((?:PMID:\d+|NCT\d{8}|ENSG\d{11}|CHEMBL\d+))\]/g, (_, cid) => {
-      const ev = evidenceMap.get(cid);
+      const matches = evidenceMap.get(cid) || [];
+      if (matches.length > 1) {
+        return `<a class="cite-pill" href="#evidenceCard" onclick="currentSourceFilter='all';renderEvidence(currentJob.evidence)" title="${matches.length} 条证据记录">${escapeHtml(cid)}</a>`;
+      }
+      const [ev] = matches;
       if (ev && ev.url) return `<a class="cite-pill" href="${escapeHtml(ev.url)}" target="_blank" rel="noopener">${escapeHtml(cid)}</a>`;
       if (ev) return `<span class="cite-pill">${escapeHtml(cid)}</span>`;
       return `<span class="cite-pill invalid" title="未在证据库中核验">${escapeHtml(cid)} ⚠</span>`;
@@ -451,7 +462,7 @@ function renderEvidence(items) {
   card.classList.remove("hidden");
   const counts = { all: items.length };
   for (const e of items) counts[e.source] = (counts[e.source] || 0) + 1;
-  document.getElementById("evCountLabel").textContent = `共 ${items.length} 条唯一证据`;
+  document.getElementById("evCountLabel").textContent = `共 ${items.length} 条记录`;
   const labels = { all: "全部", opentargets: "OpenTargets", chembl: "ChEMBL", clinicaltrials: "ClinicalTrials", pubmed: "PubMed" };
   document.getElementById("evTabs").innerHTML = Object.keys(labels)
     .filter(k => k === "all" || counts[k])
@@ -476,10 +487,12 @@ function renderJob(job) {
 
   const hitl = document.getElementById("hitlPanel");
   const res = document.getElementById("resultPanel");
+  const needsReview = job.status === "needs_review" || (job.status === "completed" && job.audit?.passed !== true);
+  hitl.classList.add("hidden");
+  res.classList.add("hidden");
 
   if (job.status === "awaiting_approval" && job.plan) {
     hitl.classList.remove("hidden");
-    res.classList.add("hidden");
     const ti = job.target_info || {};
     document.getElementById("targetSummary").innerHTML =
       `已解析靶点：<strong>${escapeHtml(ti.approved_symbol || job.target_symbol)}</strong> (${escapeHtml(ti.ensembl_id || "未命中")}) · ${escapeHtml(ti.approved_name || "")} · 已知药物 ${escapeHtml((ti.known_drugs || []).length)} 个`;
@@ -487,29 +500,41 @@ function renderJob(job) {
     document.getElementById("planQs").value = (job.plan.research_questions || []).join("\n");
     document.getElementById("planMods").value = (job.plan.modalities || []).join(", ");
     document.getElementById("planNotes").value = job.plan.reviewer_notes || "";
-  } else if (job.status === "completed") {
-    hitl.classList.add("hidden");
+  } else if (job.status === "completed" || needsReview) {
     res.classList.remove("hidden");
     const audit = job.audit || {};
     const prec = ((audit.citation_precision || 0) * 100).toFixed(1) + "%";
     const gr = ((audit.claim_grounding_rate || 0) * 100).toFixed(1) + "%";
     const invalidCount = (audit.invalid_citations || []).length;
     document.getElementById("metricsGrid").innerHTML = `
-      <div class="metric ${invalidCount === 0 ? "pass" : "fail"}"><div class="k">引用准确率 (Precision)</div><div class="v">${prec}</div></div>
-      <div class="metric ${(audit.claim_grounding_rate || 0) >= 0.85 ? "pass" : "fail"}"><div class="k">论断有据率 (Grounding)</div><div class="v">${gr}</div></div>
-      <div class="metric"><div class="k">唯一证据数 / 自修复</div><div class="v">${(job.evidence || []).length} / ${job.revision_count || 0}</div></div>
+      <div class="metric ${invalidCount === 0 ? "pass" : "fail"}"><div class="k">引用 ID 命中率</div><div class="v">${prec}</div></div>
+      <div class="metric ${(audit.claim_grounding_rate || 0) >= 0.85 ? "pass" : "fail"}"><div class="k">引文覆盖率</div><div class="v">${gr}</div></div>
+      <div class="metric"><div class="k">证据记录数 / 自修复</div><div class="v">${(job.evidence || []).length} / ${job.revision_count || 0}</div></div>
       <div class="metric"><div class="k">耗时 / Tokens</div><div class="v" style="font-size:16px;">${job.latency_seconds || 0}s · ${(job.token_usage || {}).total_tokens || 0}</div></div>
     `;
     document.getElementById("reportHeading").textContent = `${job.target_symbol} 靶点调研简报 (${job.target_info?.ensembl_id || ""})`;
-    document.getElementById("exportLink").href = `/api/jobs/${job.job_id}/export`;
+    const exportLink = document.getElementById("exportLink");
+    exportLink.classList.toggle("hidden", needsReview);
+    exportLink.href = needsReview ? "#" : `/api/jobs/${job.job_id}/export`;
     const auditNotice = document.getElementById("auditNotice");
-    if (invalidCount > 0 || (audit.unsupported_claims || []).length > 0) {
+    const conflicts = audit.trial_fact_conflicts || [];
+    if (needsReview || (audit.unsupported_claims || []).length > 0) {
       auditNotice.classList.remove("hidden");
-      auditNotice.textContent = `核查提醒：残留无效 ID ${invalidCount} 个，未引用论断 ${(audit.unsupported_claims || []).length} 条。`;
+      const summary = needsReview ? "报告待复核，终稿暂不可导出。" : "";
+      auditNotice.textContent = [
+        summary,
+        `无效 ID ${invalidCount} 个，缺少引文的行 ${(audit.unsupported_claims || []).length} 条。`,
+        ...conflicts,
+      ].join(" ");
     } else {
       auditNotice.classList.add("hidden");
     }
-    const evMap = new Map((job.evidence || []).map(e => [e.evidence_id, e]));
+    const evMap = new Map();
+    for (const evidence of job.evidence || []) {
+      const matches = evMap.get(evidence.evidence_id) || [];
+      matches.push(evidence);
+      evMap.set(evidence.evidence_id, matches);
+    }
     document.getElementById("reportBox").innerHTML = renderMarkdownWithCitations(job.report_markdown, evMap);
   }
   renderEvidence(job.evidence || []);
